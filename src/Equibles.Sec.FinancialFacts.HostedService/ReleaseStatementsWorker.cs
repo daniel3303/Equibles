@@ -36,8 +36,6 @@ public class ReleaseStatementsWorker : BaseScraperWorker
     // Let the filing sweeps land the day's documents first after a deploy.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
-    protected override bool UsesCycleGate => true;
-
     public ReleaseStatementsWorker(
         ILogger<ReleaseStatementsWorker> logger,
         IServiceScopeFactory scopeFactory,
@@ -65,19 +63,27 @@ public class ReleaseStatementsWorker : BaseScraperWorker
         var today = DateTime.UtcNow.Date;
         await using var scope = ScopeFactory.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>();
-        var (page, restated) = await service.NextIssuers(
-            today,
-            _options.RevenueIssuersPerCycle,
-            _revenueBackoff.Waiting(DateTime.UtcNow),
-            stoppingToken
-        );
-        await service.MarkChecked([.. page.Except(restated)], DateTime.UtcNow, stoppingToken);
+        List<Guid> restated;
+        using (await WorkerCycleGate.AcquireIfConfigured(scope.ServiceProvider, stoppingToken))
+        {
+            (var page, restated) = await service.NextIssuers(
+                today,
+                _options.RevenueIssuersPerCycle,
+                _revenueBackoff.Waiting(DateTime.UtcNow),
+                stoppingToken
+            );
+            await service.MarkChecked([.. page.Except(restated)], DateTime.UtcNow, stoppingToken);
+        }
         var lookedUp = 0;
         var failuresInARow = 0;
         foreach (var issuerId in restated)
         {
             stoppingToken.ThrowIfCancellationRequested();
             await using var issuerScope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                issuerScope.ServiceProvider,
+                stoppingToken
+            );
             var issuerService =
                 issuerScope.ServiceProvider.GetRequiredService<ReleaseStatedRevenueService>();
             try
@@ -131,6 +137,10 @@ public class ReleaseStatementsWorker : BaseScraperWorker
         while (!stoppingToken.IsCancellationRequested)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
             var reads = scope.ServiceProvider.GetRequiredService<ReleaseStatementReadRepository>();
             var reader = scope.ServiceProvider.GetRequiredService<ReleaseStatementReadService>();

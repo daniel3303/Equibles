@@ -22,7 +22,11 @@ public class CongressModuleConfiguration : Equibles.Data.IFinancialModule
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<CongressionalAnnualDisclosure>();
         builder.Entity<CongressionalDisclosureLine>();
-        builder.Entity<CongressionalFilingRecord>();
+        builder
+            .Entity<CongressionalFilingRecord>()
+            .Property(filing => filing.Verdict)
+            .HasDefaultValue(CongressionalFilingVerdict.Unknown)
+            .ValueGeneratedNever();
         builder.Entity<CongressionalTradeAmendment>();
         builder.Entity<CongressionalTradeImportPartition>();
         builder.Entity<CongressMemberRedirect>();

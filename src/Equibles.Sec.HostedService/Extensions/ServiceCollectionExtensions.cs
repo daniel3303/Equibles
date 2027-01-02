@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
+using Equibles.Worker;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -16,6 +17,8 @@ public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddSecWorker(this IServiceCollection services)
     {
+        services.AddOptions();
+        services.TryAddSingleton<WorkerCycleGate>();
         services.TryAddSingleton(TimeProvider.System);
         services.AutoWireServicesFrom<DocumentManager>();
         services.AutoWireServicesFrom<Equibles.Integrations.Sec.SecEdgarClient>();

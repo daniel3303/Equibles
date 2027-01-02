@@ -47,7 +47,6 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // this sweep has no external budget to compete for.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
-    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     public XbrlFactsExtractionWorker(
@@ -104,6 +103,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var live = scope
                 .ServiceProvider.GetRequiredService<DocumentRepository>()
@@ -150,6 +153,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         while (!stoppingToken.IsCancellationRequested)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
             var due = await gate.IssuersDue(batchSize, failed, stoppingToken);
             foreach (var issuerId in due)
@@ -197,6 +204,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             return;
         try
         {
+            using var permit = await AcquireCycleGate(stoppingToken);
             await new CoverEvidenceReplay(ScopeFactory, Logger, ErrorReporter, ErrorSource).Run(
                 _options.CoverEvidenceReplayPerCycle,
                 stoppingToken
@@ -221,6 +229,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             return;
         try
         {
+            using var permit = await AcquireCycleGate(stoppingToken);
             var liveDocumentWaits = await new ArchivedReportExtraction(
                 ScopeFactory,
                 Logger,
@@ -257,6 +266,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         while (!stoppingToken.IsCancellationRequested)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
             var extractionService =
                 scope.ServiceProvider.GetRequiredService<XbrlFactExtractionService>();
@@ -506,6 +519,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         if (_perShareCurrencyReplay != null)
             return [];
         await using var scope = ScopeFactory.CreateAsyncScope();
+        using var permit = await WorkerCycleGate.AcquireIfConfigured(
+            scope.ServiceProvider,
+            stoppingToken
+        );
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var waiting = await WithUnknownAllowance(
                 scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
@@ -762,7 +779,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.TenKa
                 )
                 && !coverCounts.Any(f =>
-                    f.EquityIssuerId == d.EquityIssuerId
+                    d.ReportingForDate > DateOnly.MinValue
+                    && f.EquityIssuerId == d.EquityIssuerId
                     && f.PeriodEnd >= d.ReportingForDate
                     && f.PeriodEnd <= d.ReportingDate
                     && f.AccessionNumber == d.AccessionNumber

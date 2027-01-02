@@ -1,6 +1,8 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Xunit;
@@ -18,6 +20,55 @@ public class DocumentStatedPeriodPostgresTests(ParadeDbFixture fixture)
 {
     private static readonly DateOnly Normal = new(2025, 12, 31);
     private static readonly DateOnly Future = new(2028, 6, 30);
+
+    [Fact]
+    public async Task GetRecentDocuments_NeptuneRegistrationsAndProxies_KeepTheirStatedPeriods()
+    {
+        var filings = await SeedDocuments(
+            "NEPT",
+            (DocumentType.SOneA, "0001213900-25-091935", new(2025, 9, 26), DateOnly.MinValue),
+            (DocumentType.SOne, "0001628280-26-033573", new(2026, 5, 11), DateOnly.MinValue),
+            (DocumentType.Def14A, null, new(2026, 3, 1), Future)
+        );
+
+        var rows = await DocumentService().GetRecentDocuments("NEPT");
+
+        rows.Select(row => (row.Id, row.ReportingDate, row.ReportingForDate))
+            .Should()
+            .Equal(
+                (filings[1].Id, new DateOnly(2026, 5, 11), (DateOnly?)null),
+                (filings[2].Id, new DateOnly(2026, 3, 1), Future),
+                (filings[0].Id, new DateOnly(2025, 9, 26), null)
+            );
+    }
+
+    [Fact]
+    public async Task GetRecentDocuments_FirstSeenPeriods_SortsMissingLastAndExcludesItFromDateRanges()
+    {
+        var firstSeen = new DocumentType(
+            "StatedPeriodTestReport",
+            "Test report",
+            datedByFirstSeen: true
+        );
+        var filings = await SeedDocuments(
+            "PERIOD",
+            (firstSeen, null, new(2026, 3, 1), DateOnly.MinValue),
+            (firstSeen, null, new(2026, 3, 1), Normal)
+        );
+        var service = DocumentService();
+        var all = await service.GetRecentDocuments(documentType: firstSeen, includeFirstSeen: true);
+        var bounded = await service.GetRecentDocuments(
+            documentType: firstSeen,
+            includeFirstSeen: true,
+            endDate: new DateTime(2026, 1, 1)
+        );
+
+        all.Select(row => row.Id).Should().Equal(filings[1].Id, filings[0].Id);
+        bounded.Select(row => row.Id).Should().Equal(filings[1].Id);
+    }
+
+    private SecDocumentService DocumentService() =>
+        new(new DocumentRepository(DbContext), NullLogger<SecDocumentService>());
 
     [Fact]
     public async Task ReportingForDate_YearBucketOverUnstatedPeriod_Raises()
@@ -118,15 +169,28 @@ public class DocumentStatedPeriodPostgresTests(ParadeDbFixture fixture)
             .Select(document => document.StatedReportingForDate)
             .SingleAsync();
 
-    private async Task<List<Document>> Seed(params DateOnly[] periods)
+    private Task<Document[]> Seed(params DateOnly[] periods) =>
+        SeedDocuments(
+            "PERIOD",
+            periods
+                .Select(period =>
+                    (DocumentType.Def14A, (string)null, new DateOnly(2026, 3, 1), period)
+                )
+                .ToArray()
+        );
+
+    private async Task<Document[]> SeedDocuments(
+        string ticker,
+        params (DocumentType Type, string Accession, DateOnly Filed, DateOnly Period)[] filings
+    )
     {
         EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Ticker: "PERIOD",
-            Name: "Period issuer",
-            Cik: "0000004862"
+            Ticker: ticker,
+            Name: ticker == "NEPT" ? "Neptune Insurance Holdings Inc." : "Period issuer",
+            Cik: ticker == "NEPT" ? "0002067129" : "0000004862"
         );
-        var documents = periods
-            .Select(period => new Document
+        var documents = filings
+            .Select(filing => new Document
             {
                 Issuer = issuer,
                 Content = new File
@@ -135,11 +199,12 @@ public class DocumentStatedPeriodPostgresTests(ParadeDbFixture fixture)
                     Extension = "txt",
                     ContentType = "text/plain",
                 },
-                DocumentType = DocumentType.Def14A,
-                ReportingDate = new DateOnly(2026, 3, 1),
-                ReportingForDate = period,
+                DocumentType = filing.Type,
+                AccessionNumber = filing.Accession,
+                ReportingDate = filing.Filed,
+                ReportingForDate = filing.Period,
             })
-            .ToList();
+            .ToArray();
         DbContext.AddRange(documents);
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();

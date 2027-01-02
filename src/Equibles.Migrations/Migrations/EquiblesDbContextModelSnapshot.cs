@@ -1884,6 +1884,10 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<int>("Verdict")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
                     b.HasKey("Id");
 
                     b.HasIndex("Kind", "SourceId")
@@ -2836,9 +2840,6 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<int>("DirectorySkippedCount")
                         .HasColumnType("integer");
-
-                    b.Property<bool>("Enabled")
-                        .HasColumnType("boolean");
 
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)

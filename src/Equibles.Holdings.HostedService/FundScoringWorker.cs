@@ -4,6 +4,7 @@ using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService;
@@ -157,6 +158,10 @@ public class FundScoringWorker : BackgroundService
     internal async Task<List<Guid>> SelectHoldersNeedingScore(CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        using var permit = await WorkerCycleGate.AcquireIfConfigured(
+            scope.ServiceProvider,
+            cancellationToken
+        );
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
 
         var holders = await dbContext
@@ -293,6 +298,10 @@ public class FundScoringWorker : BackgroundService
         try
         {
             await using var scope = _scopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                cancellationToken
+            );
             var holderRepository =
                 scope.ServiceProvider.GetRequiredService<InstitutionalHolderRepository>();
             var manager = scope.ServiceProvider.GetRequiredService<FundScoringManager>();

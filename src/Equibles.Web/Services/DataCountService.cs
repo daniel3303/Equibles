@@ -57,7 +57,7 @@ public class DataCountService
 
     public Task<int> GetStockCount() => CountAll(_commonStockRepository);
 
-    public Task<int> GetDocumentCount() => CountAll(_documentRepository);
+    public Task<int> GetDocumentCount() => _documentRepository.GetVisibleDocuments().CountAsync();
 
     public Task<int> GetInsiderTransactionCount() => CountAll(_insiderTransactionRepository);
 

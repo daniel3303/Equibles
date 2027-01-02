@@ -7,12 +7,14 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker;
 using Equibles.Worker.Steps;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -55,7 +57,7 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
         return ctx;
     }
 
-    private IServiceScopeFactory CreateScopeFactory()
+    private IServiceScopeFactory CreateScopeFactory(WorkerCycleGate gate = null)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
@@ -63,6 +65,7 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
             .Returns(_ =>
             {
                 var sp = Substitute.For<IServiceProvider>();
+                sp.GetService(typeof(WorkerCycleGate)).Returns(gate);
                 sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(CreateSharedContext());
                 var scope = Substitute.For<IServiceScope>();
                 scope.ServiceProvider.Returns(sp);
@@ -71,9 +74,9 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
         return scopeFactory;
     }
 
-    private SplitBasisHoldingRepairService CreateService() =>
+    private SplitBasisHoldingRepairService CreateService(WorkerCycleGate gate = null) =>
         new(
-            CreateScopeFactory(),
+            CreateScopeFactory(gate),
             _priceProvider,
             Substitute.For<ILogger<SplitBasisHoldingRepairService>>()
         );
@@ -282,10 +285,28 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
     public async Task Repair_PositionsOnTheLaterBasis_AreRebasedThenValuedByTheRecalculator()
     {
         var (lateCount, lateValue, consistent) = await SeedBroadcomQuarter();
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        var admissions = new List<bool>();
+        _priceProvider
+            .When(provider =>
+                provider.GetClosingPrices(
+                    Arg.Any<IEnumerable<(Guid, string, DateOnly)>>(),
+                    Arg.Any<CancellationToken>()
+                )
+            )
+            .Do(_ =>
+            {
+                admissions.Add(gate.TryAcquire(out var permit));
+                permit.Dispose();
+            });
 
-        var corrected = await CreateService().Repair(CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var corrected = await CreateService(gate).Repair(timeout.Token);
 
         corrected.Should().Be(2);
+        admissions.Should().NotBeEmpty().And.OnlyContain(available => !available);
         var rows = await Reload();
         var count = rows[lateCount.Id];
         count.Shares.Should().Be(542_974);

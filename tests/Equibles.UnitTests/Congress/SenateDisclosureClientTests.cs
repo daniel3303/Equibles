@@ -194,14 +194,8 @@ public class SenateDisclosureClientTests
     }
 
     [Fact]
-    public void ParseReportRow_PaperFilingUrl_ReturnsNull()
+    public void ParseReportRow_PaperFilingWithoutReportGuid_ReturnsNull()
     {
-        // Senate disclosures come in two flavours: HTML electronic filings (parseable) and
-        // scanned-PDF "paper" filings (unparseable). ParseReportRow skips paper filings by
-        // looking for "/view/paper/" in the report URL. If a regression dropped the check
-        // (or used a wrong path segment), the importer would forward scanned PDFs into
-        // FetchAndParseReport, fail mid-flight, and either flood the error log or crash
-        // the scrape. Pin the skip so a refactor can't quietly let paper filings through.
         var sut = new SenateDisclosureClient(
             Substitute.For<ISenateBrowserSession>(),
             Substitute.For<ILogger<SenateDisclosureClient>>()

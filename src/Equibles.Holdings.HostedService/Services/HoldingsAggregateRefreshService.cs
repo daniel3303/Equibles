@@ -9,6 +9,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
+using Equibles.Worker;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 
@@ -158,6 +159,11 @@ public class HoldingsAggregateRefreshService
             try
             {
                 await using var scope = _scopeFactory.CreateAsyncScope();
+                // A first-boot backfill gives other jobs a turn between historical quarters.
+                using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                    scope.ServiceProvider,
+                    cancellationToken
+                );
                 await RebuildQuarterInScope(
                     scope.ServiceProvider,
                     reportDate,

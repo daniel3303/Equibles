@@ -15,6 +15,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -498,8 +499,47 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
         Task<int> Looked() => DbContext.Set<ReleaseStatedRevenue>().CountAsync();
     }
 
-    private ServiceProvider Services(IFileManager files) =>
+    [Fact]
+    public async Task Sweep_TwoReleaseBatches_AdmitsAWaitingJobBetweenThem()
+    {
+        var stock = AddCompany("XPOF", "Xponential Fitness, Inc.", "0001802151");
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        const string text = "The company announced a quarterly dividend.";
+        await SeedRelease(stock, text, today);
+        await SeedRelease(stock, text, today.AddDays(-1));
+
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var competingJob = new TaskCompletionSource<Task<IDisposable>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reads = 0;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(null)
+            .ReturnsForAnyArgs(_ =>
+            {
+                if (Interlocked.Increment(ref reads) == 1)
+                    competingJob.SetResult(gate.Acquire(timeout.Token).AsTask());
+                return Encoding.UTF8.GetBytes(text);
+            });
+        await using var services = Services(files, gate);
+        using var worker = new Worker(services.GetRequiredService<IServiceScopeFactory>(), 1);
+        var cycle = worker.Cycle(timeout.Token);
+
+        var admission = await competingJob.Task.WaitAsync(timeout.Token);
+        using (await admission.WaitAsync(timeout.Token))
+            (await DbContext.Set<ReleaseStatementRead>().CountAsync(timeout.Token)).Should().Be(1);
+
+        await cycle.WaitAsync(timeout.Token);
+        (await DbContext.Set<ReleaseStatementRead>().CountAsync(timeout.Token)).Should().Be(2);
+    }
+
+    private ServiceProvider Services(IFileManager files, WorkerCycleGate gate = null) =>
         new ServiceCollection()
+            .AddSingleton(gate ?? new WorkerCycleGate(Options.Create(new WorkerCycleGateOptions())))
             .AddScoped(_ => Fixture.CreateDbContext())
             .AddScoped(services => new DocumentRepository(
                 services.GetRequiredService<EquiblesFinancialDbContext>()
@@ -522,17 +562,23 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
             )
             .BuildServiceProvider();
 
-    private sealed class Worker(IServiceScopeFactory scopes)
+    private sealed class Worker(IServiceScopeFactory scopes, int batchSize = 100)
         : ReleaseStatementsWorker(
             NullLogger<ReleaseStatementsWorker>(),
             scopes,
             new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
             Options.Create(
-                new ReleaseStatementsOptions { LookbackDays = 1, StatedQuarterLookbackDays = 1 }
+                new ReleaseStatementsOptions
+                {
+                    LookbackDays = 1,
+                    StatedQuarterLookbackDays = 1,
+                    BatchSize = batchSize,
+                }
             )
         )
     {
-        public Task Cycle() => DoWork(CancellationToken.None);
+        public Task Cycle(CancellationToken cancellationToken = default) =>
+            DoWork(cancellationToken);
     }
 
     // The report's income statement over its own year and the one before, in thousands.

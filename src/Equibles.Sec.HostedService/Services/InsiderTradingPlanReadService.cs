@@ -44,7 +44,7 @@ public class InsiderTradingPlanReadService
         _plans = plans;
     }
 
-    /// <summary>The captured inline 10-Q and 10-K documents this reader version has not read.</summary>
+    /// <summary>Unread inline 10-Q and 10-K documents that state the period they cover.</summary>
     public static IQueryable<Document> SelectDue(IQueryable<Document> documents) =>
         documents.Where(d =>
             (
@@ -56,6 +56,7 @@ public class InsiderTradingPlanReadService
             && d.TradingPlansVersion < CurrentVersion
             && d.TradingPlansAttempts < Document.MaxTradingPlansAttempts
             && d.ReportingDate >= FirstFiledOn
+            && d.ReportingForDate > DateOnly.MinValue
             && d.XbrlStatus == XbrlCaptureStatus.Captured
             && d.XbrlType == XbrlType.InlineIxbrl
         );
@@ -67,10 +68,13 @@ public class InsiderTradingPlanReadService
     /// </summary>
     public async Task<int> Read(Document document, CancellationToken cancellationToken)
     {
-        var plans = await ReadPlans(document, cancellationToken);
+        if (document.StatedReportingForDate is not { } periodEnd)
+            return 0;
+
+        var plans = await ReadPlans(document, periodEnd, cancellationToken);
 
         var stored = await _plans
-            .GetByIssuerPeriod(document.EquityIssuerId, document.ReportingForDate)
+            .GetByIssuerPeriod(document.EquityIssuerId, periodEnd)
             .ToListAsync(cancellationToken);
         _plans.Delete(stored.Where(p => p.AccessionNumber == document.AccessionNumber));
 
@@ -87,6 +91,7 @@ public class InsiderTradingPlanReadService
 
     private async Task<List<InsiderTradingPlan>> ReadPlans(
         Document document,
+        DateOnly periodEnd,
         CancellationToken cancellationToken
     )
     {
@@ -114,7 +119,7 @@ public class InsiderTradingPlanReadService
                 || string.IsNullOrEmpty(issuerCik)
                 || a.FilerCik.TrimStart('0') == issuerCik
             )
-            .SelectMany(a => ToPlans(document, a))
+            .SelectMany(a => ToPlans(document, periodEnd, a))
             .ToList();
     }
 
@@ -122,21 +127,47 @@ public class InsiderTradingPlanReadService
     // another); each is its own row so every row states one action of one kind.
     private static IEnumerable<InsiderTradingPlan> ToPlans(
         Document document,
+        DateOnly periodEnd,
         ParsedTradingArrangement arrangement
     )
     {
         if (arrangement.Rule10b51Adopted)
-            yield return ToPlan(document, arrangement, InsiderTradingPlanAction.Adopted, true);
+            yield return ToPlan(
+                document,
+                periodEnd,
+                arrangement,
+                InsiderTradingPlanAction.Adopted,
+                true
+            );
         if (arrangement.NonRule10b51Adopted)
-            yield return ToPlan(document, arrangement, InsiderTradingPlanAction.Adopted, false);
+            yield return ToPlan(
+                document,
+                periodEnd,
+                arrangement,
+                InsiderTradingPlanAction.Adopted,
+                false
+            );
         if (arrangement.Rule10b51Terminated)
-            yield return ToPlan(document, arrangement, InsiderTradingPlanAction.Terminated, true);
+            yield return ToPlan(
+                document,
+                periodEnd,
+                arrangement,
+                InsiderTradingPlanAction.Terminated,
+                true
+            );
         if (arrangement.NonRule10b51Terminated)
-            yield return ToPlan(document, arrangement, InsiderTradingPlanAction.Terminated, false);
+            yield return ToPlan(
+                document,
+                periodEnd,
+                arrangement,
+                InsiderTradingPlanAction.Terminated,
+                false
+            );
     }
 
     private static InsiderTradingPlan ToPlan(
         Document document,
+        DateOnly periodEnd,
         ParsedTradingArrangement arrangement,
         InsiderTradingPlanAction action,
         bool isRule10b5One
@@ -146,7 +177,7 @@ public class InsiderTradingPlanReadService
             EquityIssuerId = document.EquityIssuerId,
             AccessionNumber = document.AccessionNumber,
             FilingDate = document.ReportingDate,
-            PeriodEnd = document.ReportingForDate,
+            PeriodEnd = periodEnd,
             InsiderName = arrangement.IndividualName,
             InsiderTitle = arrangement.IndividualTitle,
             Action = action,

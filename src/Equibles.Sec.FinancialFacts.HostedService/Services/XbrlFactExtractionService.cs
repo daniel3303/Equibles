@@ -765,15 +765,13 @@ public class XbrlFactExtractionService
                 continue;
             var consolidatedFill =
                 candidate.Taxonomy != FactTaxonomy.Custom && candidate.DimensionsKey == "";
-            var domesticFill =
-                consolidatedFill && DomesticPeriodicForms.Contains(document.DocumentType);
-            // The calendar-quarter guess mislabels every non-December filer; a domestic fill
-            // states no fiscal period of its own, so an unresolved one is left to Company Facts. For an archived report
-            // the guess would also call any year-long span a fiscal year, whatever month it ends in.
-            if (
-                (domesticFill || archived != null)
-                && calendar.Resolve(placedStart, placedEnd) == null
-            )
+            var requiresCalendar =
+                archived != null
+                || consolidatedFill
+                    && (isPeriodic || IsCoverShareCount(candidate.Taxonomy, candidate.Tag));
+            // Domestic fills and cover counts need fiscal placement. An archived report needs historical evidence
+            // even for a year-long span, which can end in any month.
+            if (requiresCalendar && calendar.Resolve(placedStart, placedEnd) == null)
             {
                 if (archived != null)
                     RuleOut(archived, document, candidate, conceptIds);
@@ -951,8 +949,9 @@ public class XbrlFactExtractionService
         RegistrantClaim registrant
     )
     {
+        var periodEnd = document.StatedReportingForDate;
         var own = RegistrantOwnership.OwnFigures(parsed, registrant.Member, document.Issuer.Cik);
-        if (RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+        if (periodEnd is { } date && RegistrantOwnership.StatesBalanceSheet(own, date))
             return own;
         _logger.LogWarning(
             "Issuer {IssuerId} shares filing {Accession} and its member {Member} states no balance sheet at {ReportDate}; "
@@ -960,7 +959,7 @@ public class XbrlFactExtractionService
             document.EquityIssuerId,
             document.AccessionNumber,
             registrant.Member ?? "(none)",
-            document.ReportingForDate
+            periodEnd
         );
         return [];
     }
@@ -1745,8 +1744,8 @@ public class XbrlFactExtractionService
         return (periodEnd.Year, period);
     }
 
-    // A cover page counts the shares as of a day after the period it reports. Where the calendar cannot place that day
-    // the count takes the report's own period, as Company Facts labels it.
+    // Where the calendar cannot place a cover count's as-of date, the report's stated period can place it,
+    // as Company Facts labels it.
     private static (DateOnly Start, DateOnly End) FiscalPlace(
         PersistableXbrlFact candidate,
         Document document,
@@ -1754,15 +1753,17 @@ public class XbrlFactExtractionService
     )
     {
         var fact = candidate.Fact;
-        return
+        if (
             candidate.DimensionsKey == ""
             && IsCoverShareCount(candidate.Taxonomy, candidate.Tag)
+            && document.StatedReportingForDate is { } periodEnd
             && (
                 calendar.RefusesCalendar(fact.PeriodStart, fact.PeriodEnd)
                 || calendar.Resolve(fact.PeriodStart, fact.PeriodEnd) == null
             )
-            ? (document.ReportingForDate, document.ReportingForDate)
-            : (fact.PeriodStart, fact.PeriodEnd);
+        )
+            return (periodEnd, periodEnd);
+        return (fact.PeriodStart, fact.PeriodEnd);
     }
 
     private static FinancialFact BuildFact(

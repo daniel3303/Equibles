@@ -21,6 +21,29 @@ namespace Equibles.IntegrationTests.Sec;
 public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
+    [Fact]
+    public async Task ReadForArchived_WithoutAStatedPeriod_CannotPlaceItsFigures()
+    {
+        var files = Substitute.For<IFileManager>();
+        var reader = new FiscalCalendarEvidenceReader(
+            ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+            files,
+            new InlineXbrlParser()
+        );
+        var start = new DateOnly(2025, 1, 1);
+        var end = new DateOnly(2025, 12, 31);
+
+        var calendar = await reader.ReadForArchived(
+            new Document { ReportingDate = new(2026, 3, 1) },
+            "1274173",
+            [(start, end)],
+            CancellationToken.None
+        );
+
+        calendar.RefusesCalendar(start, end).Should().BeTrue();
+        await files.DidNotReceive().OpenRead(Arg.Any<File>());
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -37,12 +60,14 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
     [InlineData(false, false, "conflicting-calendar")]
     [InlineData(false, false, null, 20)]
     [InlineData(false, false, null, 0, true)]
+    [InlineData(false, false, null, 0, false, true)]
     public async Task HistoricalGapRetainsItsCalendarAfterNewCalendarAnnualArrives(
         bool secondaryCik,
         bool unknownCurrent,
         string unavailable = null,
         int extraGaps = 0,
-        bool standalone = false
+        bool standalone = false,
+        bool hasUndatedReport = false
     )
     {
         var stock = new EquityIssuer
@@ -146,10 +171,35 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         }
         for (var index = 0; index < extraGaps; index++)
             DbContext.Add(Annual(new DateOnly(2000, 12, 31).AddYears(index)));
+        var undatedContent = NewFile();
+        if (hasUndatedReport)
+        {
+            DbContext.Add(
+                new Document
+                {
+                    Issuer = stock,
+                    Content = NewFile(),
+                    DocumentType = DocumentType.TenK,
+                    ReportingDate = new(2026, 6, 1),
+                    ReportingForDate = DateOnly.MinValue,
+                    AccessionNumber = "undated",
+                    XbrlStatus = XbrlCaptureStatus.Captured,
+                    XbrlType = XbrlType.InlineIxbrl,
+                    XbrlContent = undatedContent,
+                    XbrlUncompressedSize = bytes.Length,
+                }
+            );
+        }
         await DbContext.SaveChangesAsync();
         var files = Substitute.For<IFileManager>();
         var compressed = GzipCompressor.Compress(bytes);
         files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream(compressed, writable: false));
+        if (hasUndatedReport)
+        {
+            files
+                .OpenRead(Arg.Is<File>(file => file.Id == undatedContent.Id))
+                .Returns<Task<Stream>>(_ => throw new IOException("Missing envelope"));
+        }
         var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
         var sut = new FiscalCalendarEvidenceReader(scopes, files, new InlineXbrlParser());
         var calendar = await sut.Read(

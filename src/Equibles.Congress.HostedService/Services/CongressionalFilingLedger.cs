@@ -132,6 +132,7 @@ public class CongressionalFilingLedger
                 SourceId = f.SourceId,
                 FilingDate = f.FilingDate,
                 ItemCount = f.ItemCount,
+                Verdict = f.Verdict,
                 ParserVersion = parserVersion,
             })
             .ToList();
@@ -151,6 +152,7 @@ public class CongressionalFilingLedger
                     {
                         FilingDate = incoming.FilingDate,
                         ItemCount = incoming.ItemCount,
+                        Verdict = incoming.Verdict,
                         ParserVersion = incoming.ParserVersion,
                     }
             )

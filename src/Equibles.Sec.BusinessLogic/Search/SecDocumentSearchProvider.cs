@@ -69,7 +69,7 @@ public class SecDocumentSearchProvider : ISearchProvider
             return [];
         }
 
-        var query = _documentRepository.GetByTicker(ticker);
+        var query = _documentRepository.FilterVisible(_documentRepository.GetByTicker(ticker));
         if (request.DateFrom.HasValue)
         {
             query = query.Where(document => document.ReportingDate >= request.DateFrom.Value);
@@ -105,7 +105,6 @@ public class SecDocumentSearchProvider : ISearchProvider
         var documentChunks = chunks
             .GroupBy(chunk => chunk.DocumentId)
             .Select(group => group.First())
-            .Take(request.MaxPerProvider)
             .ToList();
 
         if (documentChunks.Count == 0)
@@ -118,7 +117,7 @@ public class SecDocumentSearchProvider : ISearchProvider
         // lazy-load query per hit and can exhaust the global search provider's five-second budget.
         var documentIds = documentChunks.Select(chunk => chunk.DocumentId).ToList();
         var reportingDates = await _documentRepository
-            .GetAll()
+            .GetVisibleDocuments()
             .Where(document => documentIds.Contains(document.Id))
             .Select(document => new { document.Id, document.ReportingDate })
             .ToDictionaryAsync(
@@ -128,6 +127,8 @@ public class SecDocumentSearchProvider : ISearchProvider
             );
 
         return documentChunks
+            .Where(chunk => reportingDates.ContainsKey(chunk.DocumentId))
+            .Take(request.MaxPerProvider)
             .Select(chunk => ProjectChunk(chunk, reportingDates[chunk.DocumentId]))
             .ToList();
     }

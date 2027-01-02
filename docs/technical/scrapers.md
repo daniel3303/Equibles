@@ -39,6 +39,13 @@ How the `*.HostedService` workers ingest data, how the `Equibles.Integrations.*`
 - Reporting dates do not limit the backfill; completed captures stay complete when a new form is added to the supported set.
 - Original capture preserves the separate XBRL envelope and derived financial facts; image requests retain the shared SEC pacing and existing count/byte limits.
 
+## Structured SEC submissions
+
+Form 144, Form D, N-CEN and NPORT-P accept an `edgarSubmission` XML root with or without a
+namespace prefix. The parser skips non-XML submissions and documents with a different root. It
+reports malformed XML that has an `edgarSubmission` opening tag. Once a filing is stored, the issuer
+feed can skip its accession before downloading the submission again.
+
 ## Two-layer shape
 
 - **HostedService** — orchestration. Inherits `BaseScraperWorker`, decides what to fetch and when, persists rows through repositories / managers.
@@ -300,7 +307,19 @@ The two congressional scrapers re-read a fixed recent window every cycle instead
 - [`CongressionalTradeSyncService`](../../src/Equibles.Congress.HostedService/Services/CongressionalTradeSyncService.cs) re-reads trades from `MinSyncDate` (default: January 1 of the current year) to today from both the `SenateDisclosureClient` and `HouseDisclosureClient`, then matches each transaction to a tracked stock.
 - One older chamber/year partition is replayed per cycle, newest missing year first down to the STOCK Act start in 2012. `CongressionalTradeImportPartition` is written only after the source index and every recordable filing complete, and stores the parser version so a later parser can reopen every year. Unavailable or malformed archives retry instead of becoming false empty years.
 - `CongressionalFilingRecord.ParserVersion` replays filings after parser changes. The trade parser retains the filed instrument type and account/subholding, and treats a lone standard range floor as that disclosure bracket rather than as a zero-based band.
+- The PTR filing ledger records `Verdict` alongside the source ID, filing date and extracted item count. `Parsed` (1) can yield zero items, including an exchange-only report. `UnreadablePaper` (2) records a House PDF that opens but has no extractable text or a Senate paper report identified by its GUID and submission date in the eFD search results. The Senate paper viewer is never fetched. `Unknown` (0) is the default for older ledger rows, legacy writers and annual disclosures. Treat a zero item count on paper or unknown rows as an unmeasured trade count.
+- Missing files, unreadable downloads and failed parses keep retrying. The worker logs counts for parsed zero-item reports without rejected rows, unreadable paper reports and unknown verdicts. It logs the source ID, filing date and parser version for each recorded paper report. House partial parses retain their separate rejected-row evidence.
+- House PTR parser version 11 and Senate PTR parser version 7 refill verdicts through the existing replay. The recent window reopens at most 1,000 stale filings per chamber per cycle. The archive reopens one chamber/year per cycle, which may re-fetch every stale House PDF or Senate electronic report in that year. The current versions activate once ticker evidence is ready and the worker runs without a ticker restriction.
 - [`CongressionalAnnualDisclosureSyncService`](../../src/Equibles.Congress.HostedService/Services/CongressionalAnnualDisclosureSyncService.cs) re-reads annual financial disclosures across a span of coverage years (House per year, Senate by submitted date) and upserts each report by its stable key, so a late amendment refreshes the stored row rather than inserting a duplicate.
+
+Use the filing ledger to identify paper reports for coverage review by kind, where 0 is House PTR and 2 is Senate PTR.
+
+```sql
+SELECT "Kind", "SourceId", "FilingDate", "ParserVersion"
+FROM "CongressionalFilingRecord"
+WHERE "Kind" IN (0, 2) AND "Verdict" = 2
+ORDER BY "FilingDate" DESC, "Kind", "SourceId";
+```
 
 ### Congress legislators: full roster snapshot
 

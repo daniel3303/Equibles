@@ -484,7 +484,7 @@ public class StockTabService
     public async Task<DocumentsTabViewModel> LoadDocumentsTab(EquityIssuer stock)
     {
         var documents = await TakeMostRecent(
-            _documentRepository.GetByIssuerId((stock).Id),
+            _documentRepository.FilterVisible(_documentRepository.GetByIssuerId(stock.Id)),
             d => d.ReportingDate
         );
         return new DocumentsTabViewModel

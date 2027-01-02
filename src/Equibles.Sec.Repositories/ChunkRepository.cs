@@ -29,8 +29,33 @@ public class ChunkRepository : BaseRepository<Chunk>
         ScopedFallbackDeadlineSeconds
     );
 
+    private readonly IDocumentReadVisibility _visibility;
+
     public ChunkRepository(EquiblesFinancialDbContext dbContext)
-        : base(dbContext) { }
+        : this(dbContext, visibility: null) { }
+
+    public ChunkRepository(EquiblesFinancialDbContext dbContext, IDocumentReadVisibility visibility)
+        : base(dbContext)
+    {
+        _visibility = visibility;
+    }
+
+    internal bool HasReadVisibility => _visibility != null;
+
+    public IQueryable<Chunk> GetVisibleChunks() => FilterVisible(GetAll(), DbContext, _visibility);
+
+    internal static IQueryable<Chunk> FilterVisible(
+        IQueryable<Chunk> chunks,
+        EquiblesFinancialDbContext context,
+        IDocumentReadVisibility visibility
+    )
+    {
+        if (visibility == null)
+            return chunks;
+
+        var parents = DocumentReadVisibility.ChunkParentIds(context, visibility);
+        return chunks.Where(chunk => parents.Contains(chunk.DocumentId));
+    }
 
     // A lower ranked-prefix ceiling lets an integration test exhaust the candidate budget cheaply.
     internal ChunkRepository(EquiblesFinancialDbContext dbContext, int maximumCandidateCount)
@@ -371,7 +396,8 @@ public class ChunkRepository : BaseRepository<Chunk>
                 timeoutSeconds,
                 progress,
                 _maximumCandidateCount,
-                deadline.Token
+                deadline.Token,
+                _visibility
             );
         }
         catch (OperationCanceledException exception)
@@ -524,7 +550,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                 nameof(ticker)
             );
 
-        IQueryable<Chunk> query = DbContext.Set<Chunk>();
+        var query = GetAll();
 
         // Narrow to the scope FIRST so the btree cuts the row set before Content is parsed. Both
         // filters apply when both are supplied; either alone is enough to bound the scan.
@@ -538,12 +564,18 @@ public class ChunkRepository : BaseRepository<Chunk>
                 scopedDocuments = scopedDocuments.Where(d => d.ReportingDate >= windowStart);
             if (endDate is { } windowEnd)
                 scopedDocuments = scopedDocuments.Where(d => d.ReportingDate <= windowEnd);
+            if (_visibility != null)
+                scopedDocuments = _visibility.Apply(scopedDocuments);
             var documents = scopedDocuments.Select(document => document.Id);
             query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
                 ? query.Where(c => documents.Contains(c.DocumentId))
                 : query.Where(c =>
                     c.Ticker == normalizedTicker && documents.Contains(c.DocumentId)
                 );
+        }
+        else
+        {
+            query = FilterVisible(query, DbContext, _visibility);
         }
 
         if (documentId.HasValue)

@@ -1,16 +1,23 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.FundOwnership;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -39,6 +46,63 @@ public class FundOwnershipRefreshServiceTests : ParadeDbMcpTestBase
     {
         await base.InitializeAsync();
         await Seed();
+    }
+
+    [Fact]
+    public async Task DrainOnce_SeededFilings_ReadsAndPublishesUnderTheSharedGate()
+    {
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        var admission = new FundQueryAdmission(gate);
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(gate)
+            .AddSingleton(
+                new HoldingsCorpusCoverage(
+                    Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2026, 4, 1) })
+                )
+            )
+            .AddScoped(_ => Fixture.CreateDbContext(o => o.AddInterceptors(admission), null))
+            .AddScoped<EquityIssuerRepository>()
+            .AddScoped<FundOwnershipRefreshService>()
+            .AddSingleton<FundOwnershipDrainWorker>()
+            .BuildServiceProvider();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        var published = await services
+            .GetRequiredService<FundOwnershipDrainWorker>()
+            .DrainOnce(Today, timeout.Token);
+
+        published.Should().Be(1);
+        admission.FingerprintQueries.Should().NotBeEmpty().And.OnlyContain(available => !available);
+        admission.RebuildQueries.Should().NotBeEmpty().And.OnlyContain(available => !available);
+        gate.TryAcquire(out var released).Should().BeTrue();
+        using var permit = released;
+    }
+
+    private sealed class FundQueryAdmission(WorkerCycleGate gate) : DbCommandInterceptor
+    {
+        public List<bool> FingerprintQueries { get; } = [];
+        public List<bool> RebuildQueries { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("\"NportFiling\""))
+            {
+                var observations = command.CommandText.Contains("\"ParserVersions\"")
+                    ? FingerprintQueries
+                    : RebuildQueries;
+                observations.Add(gate.TryAcquire(out var permit));
+                permit.Dispose();
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     [Fact]

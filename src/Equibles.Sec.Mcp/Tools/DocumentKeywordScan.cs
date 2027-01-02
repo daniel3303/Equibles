@@ -191,9 +191,10 @@ internal static class DocumentKeywordScan
     )
     {
         // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
-        var document = await documentRepository.GetWithContentIncludingFirstSeen(
+        var document = await documentRepository.GetVisibleWithContent(
             documentId,
-            cancellationToken
+            cancellationToken,
+            includeFirstSeen: true
         );
         if (document == null)
         {
