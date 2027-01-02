@@ -380,11 +380,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             )
                 listing.IdentityState = EquityIdentityState.Verified;
         }
-        // A retired first line can still present its company. A second line or a preferred share excluded by its
-        // market can neither start nor inherit the presentation, even when the exchange proves the succession.
-        var canPresent =
-            !listing.IsSecondLine
-            && !EquityPresentationRule.IsPreferredThatNeverPresents(security, listing);
+        // A retired first line can still present its company, so the live-line eligibility check does not apply here.
+        var canPresent = EquityPresentationRule.CanStartOrInheritPresentation(security, listing);
         if (canPresent && issuer.Presentation == null)
             issuer.Presentation = new EquityIssuerPresentation
             {

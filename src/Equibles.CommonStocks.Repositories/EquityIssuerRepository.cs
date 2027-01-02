@@ -553,12 +553,16 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .OrderBy(id => id);
     }
 
-    // Active, directory-listed, verified, no second line and on a regular session; the security's kind is the caller's check.
+    // Keep Canadian receipts out of the bounded replacement batch so issuers with no eligible line cannot fill it.
     private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
         listing =>
             listing.Active
             && listing.IsDirectoryListed
             && !listing.IsSecondLine
+            && (
+                listing.MarketCountryCode != "CA"
+                || listing.Security.SecurityType != EquitySecurityKind.DepositaryReceipt
+            )
             && listing.IdentityState == EquityIdentityState.Verified
             && !codes.Contains(listing.MarketIdentifierCode);
 
