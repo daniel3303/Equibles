@@ -148,7 +148,8 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             DbContext.Add(Annual(new DateOnly(2000, 12, 31).AddYears(index)));
         await DbContext.SaveChangesAsync();
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(GzipCompressor.Compress(bytes));
+        var compressed = GzipCompressor.Compress(bytes);
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream(compressed, writable: false));
         var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
         var sut = new FiscalCalendarEvidenceReader(scopes, files, new InlineXbrlParser());
         var calendar = await sut.Read(
@@ -160,7 +161,7 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         {
             calendar.RequiresHistoricalEvidence.Should().BeFalse();
             calendar.RefusesCalendar(new(2026, 1, 1), quarterEnd).Should().BeFalse();
-            await files.DidNotReceive().GetContent(Arg.Any<File>());
+            await files.DidNotReceive().OpenRead(Arg.Any<File>());
         }
         else if (unavailable != null)
         {
@@ -182,7 +183,10 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             var completeBytes = Encoding.UTF8.GetBytes(completeEnvelope);
             quarter.XbrlUncompressedSize = completeBytes.Length;
             await DbContext.SaveChangesAsync();
-            files.GetContent(Arg.Any<File>()).Returns(GzipCompressor.Compress(completeBytes));
+            var completeCompressed = GzipCompressor.Compress(completeBytes);
+            files
+                .OpenRead(Arg.Any<File>())
+                .Returns(_ => new MemoryStream(completeCompressed, writable: false));
             var recovered = await sut.Read(
                 stock.Id,
                 [(new(2025, 1, 1), oldEnd), (new(2026, 7, 1), newEnd)],

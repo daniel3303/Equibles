@@ -1466,7 +1466,9 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .ThenInclude(file => file.FileContent)
             .SingleAsync(row => row.AccessionNumber == accession);
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         var scopeFactory = ScopeFactory();
         await new XbrlFactExtractionService(
             scopeFactory,

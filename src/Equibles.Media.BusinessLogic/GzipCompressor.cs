@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.Media.BusinessLogic;
 
@@ -26,5 +27,44 @@ public static class GzipCompressor
         using var output = new MemoryStream();
         gzip.CopyTo(output);
         return output.ToArray();
+    }
+
+    /// <summary>
+    /// Reads a stored gzip blob up to its uncompressed limit. Returns null when the
+    /// blob exceeds the limit, and propagates storage, decompression and cancellation errors.
+    /// </summary>
+    public static async Task<byte[]> ReadBounded(
+        IFileManager files,
+        File file,
+        long maximumBytes,
+        CancellationToken token,
+        bool requireStoredBytes = false
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
+        token.ThrowIfCancellationRequested();
+        await using var input = await files.OpenRead(file);
+        token.ThrowIfCancellationRequested();
+        if (requireStoredBytes && (input == null || input is { CanSeek: true, Length: 0 }))
+            throw new InvalidDataException("The stored report is empty.");
+        // Keep the missing-buffer failure of Decompress for existing readers.
+        if (input == null)
+            throw new ArgumentNullException("buffer");
+
+        using var gzip = new GZipStream(input, CompressionMode.Decompress, leaveOpen: true);
+        using var output = new MemoryStream();
+        var buffer = new byte[81920];
+        while (true)
+        {
+            var remaining = maximumBytes - output.Length;
+            var count = (int)Math.Min(buffer.Length - 1, remaining) + 1;
+            var read = await gzip.ReadAsync(buffer.AsMemory(0, count), token);
+            token.ThrowIfCancellationRequested();
+            if (read == 0)
+                return output.ToArray();
+            if (read > remaining)
+                return null;
+            output.Write(buffer, 0, read);
+        }
     }
 }

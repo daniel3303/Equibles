@@ -367,12 +367,12 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         var reads = 0;
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
             {
                 var file = (File)call[0];
                 if (file.Id != broken.XbrlContentId)
-                    return file.FileContent.Bytes;
+                    return new MemoryStream(file.FileContent.Bytes, writable: false);
                 reads++;
                 throw new IOException("The store did not answer.");
             });
@@ -1126,7 +1126,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
     {
         public Func<File, Task<byte[]>> Read { get; set; } = read;
 
-        public Task<byte[]> GetContent(File file) => Read(file);
+        public Task<byte[]> GetContent(File file) => throw new NotSupportedException();
 
         public Task<File> SaveFile(byte[] content, string fileName, bool protect = false) =>
             throw new NotSupportedException();
@@ -1139,7 +1139,8 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             string tier = null
         ) => throw new NotSupportedException();
 
-        public Task<Stream> OpenRead(File file) => throw new NotSupportedException();
+        public async Task<Stream> OpenRead(File file) =>
+            new MemoryStream(await Read(file), writable: false);
 
         public void DeleteFile(File file) => throw new NotSupportedException();
     }
@@ -1314,7 +1315,9 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
     private static IFileManager Files()
     {
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return files;
     }
 

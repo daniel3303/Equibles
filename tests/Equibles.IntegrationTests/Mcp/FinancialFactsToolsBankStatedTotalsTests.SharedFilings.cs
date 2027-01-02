@@ -667,14 +667,13 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         );
         var coverReads = 0;
         var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<MediaFile>()).Returns(bundle.Compressed);
         files
-            .GetContent(Arg.Any<MediaFile>())
-            .Returns(call =>
+            .OpenRead(Arg.Is<MediaFile>(file => file.RelativePath == "xbrl/cover.gz"))
+            .Returns(_ =>
             {
-                if (((MediaFile)call[0]).RelativePath != "xbrl/cover.gz")
-                    return bundle.Compressed;
                 coverReads++;
-                return cover;
+                return new MemoryStream(cover, writable: false);
             });
 
         for (var cycle = 0; cycle <= Document.MaxReportedStatementsParseAttempts; cycle++)

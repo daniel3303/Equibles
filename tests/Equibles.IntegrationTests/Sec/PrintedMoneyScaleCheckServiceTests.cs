@@ -293,7 +293,7 @@ public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         files = Files(contentId, retry.XbrlContentId);
         PrintedMoneyScaleCheck during = null;
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(_ =>
             {
                 using var other = Fixture.CreateDbContext();
@@ -428,8 +428,8 @@ public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         var files = Files();
         if (isOnePattern)
             files
-                .GetContent(Arg.Any<File>())
-                .Returns<byte[]>(_ => throw new RegexMatchTimeoutException());
+                .OpenRead(Arg.Any<File>())
+                .Returns<Stream>(_ => throw new RegexMatchTimeoutException());
 
         (await Run(files, seconds: isOnePattern ? 60 : 0)).NotJudged.Should().Be(1);
         (await Run()).Checked.Should().Be(0);
@@ -467,7 +467,7 @@ public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         PrintedMoneyScaleCheck during = null;
         var files = Files();
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(_ =>
             {
                 using var other = Fixture.CreateDbContext();
@@ -558,7 +558,7 @@ public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
         var next = await Seed(2023, Report("DKK million"));
         var files = Files();
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(_ =>
             {
                 using var other = Fixture.CreateDbContext();
@@ -753,11 +753,11 @@ public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
     {
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
                 unreadable.Contains(call.Arg<File>().Id)
                     ? throw new IOException("The store does not answer.")
-                    : call.Arg<File>().FileContent.Bytes
+                    : new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false)
             );
         return files;
     }

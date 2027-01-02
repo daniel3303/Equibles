@@ -175,8 +175,13 @@ public class ReportedStatementsParseService
         )
             throw UnprovenOwnership(document);
 
-        var bytes = GzipCompressor.Decompress(await _fileManager.GetContent(document.XbrlContent));
-        if (bytes.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+        var bytes = await GzipCompressor.ReadBounded(
+            _fileManager,
+            document.XbrlContent,
+            XbrlFactExtractionService.MaxParseableEnvelopeBytes,
+            cancellationToken
+        );
+        if (bytes == null)
             throw UnprovenOwnership(document);
         cancellationToken.ThrowIfCancellationRequested();
         var contents = Encoding.UTF8.GetString(bytes);

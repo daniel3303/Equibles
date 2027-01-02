@@ -351,12 +351,14 @@ public class PrintedMoneyScaleCheckService
 
         try
         {
-            var stored = await _fileManager.GetContent(document.XbrlContent);
-            token.ThrowIfCancellationRequested();
-            if (stored is not { Length: > 0 })
-                throw new InvalidDataException("The stored report is empty.");
-            var content = GzipCompressor.Decompress(stored);
-            if (content.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            var content = await GzipCompressor.ReadBounded(
+                _fileManager,
+                document.XbrlContent,
+                XbrlFactExtractionService.MaxParseableEnvelopeBytes,
+                token,
+                requireStoredBytes: true
+            );
+            if (content == null)
                 return (null, PrintedMoneyScaleReason.TooLarge);
 
             // The clock starts once the report is in memory. A slow store says nothing about the report.

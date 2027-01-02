@@ -28,7 +28,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
 
         (await Observe(files)).PerShareObserved.Should().Be(1);
         (await Observe(files)).Selected.Should().Be(0);
-        await files.Received(2).GetContent(Arg.Any<File>());
+        await files.Received(2).OpenRead(Arg.Any<File>());
         var row = await Checks().SingleAsync();
         row.PerShareContentId.Should().Be(report.XbrlContentId);
         row.PerShareVersion.Should().Be(PrintedPerShareReading.Version);
@@ -85,7 +85,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
         var files = Files();
         (await Observe(files, seconds: 0)).PerShareNotJudged.Should().Be(1);
         if (tooLarge)
-            await files.DidNotReceive().GetContent(Arg.Any<File>());
+            await files.DidNotReceive().OpenRead(Arg.Any<File>());
         await AssertTerminal(tooLarge ? "TooLarge" : "TimedOut");
         (await Observe()).Selected.Should().Be(0);
     }
@@ -116,7 +116,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
         }
         using var stop = new CancellationTokenSource();
         var files = Files();
-        files.When(manager => manager.GetContent(Arg.Any<File>())).Do(_ => stop.Cancel());
+        files.When(manager => manager.OpenRead(Arg.Any<File>())).Do(_ => stop.Cancel());
         var attempt = () => Observe(files, token: stop.Token);
         await attempt.Should().ThrowAsync<OperationCanceledException>();
         var lost = await Checks().SingleAsync();
@@ -160,11 +160,11 @@ public partial class PrintedMoneyScaleCheckServiceTests
         await Run();
         var files = Files();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async _ =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async _ =>
             {
                 (await Observe()).PerShareObserved.Should().Be(1);
-                return Compress(Report("DKK million"));
+                return new MemoryStream(Compress(Report("DKK million")), writable: false);
             });
 
         (await Observe(files)).PerShareObserved.Should().Be(0);
@@ -181,7 +181,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
         await DbContext.SaveChangesAsync();
         var files = Files();
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(_ =>
                 DbContext
                     .Set<Document>()
@@ -263,7 +263,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
 
         var changed = 0;
         var files = Files();
-        files.When(manager => manager.GetContent(Arg.Any<File>())).Do(_ => changed = Change(false));
+        files.When(manager => manager.OpenRead(Arg.Any<File>())).Do(_ => changed = Change(false));
 
         var result = await Observe(files);
         changed.Should().Be(1);
@@ -341,7 +341,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
         var order = new List<Guid>();
         var files = Files();
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(call => order.Add(call.Arg<File>().Id));
         var batch = await Observe(files, size: 2);
         batch.Selected.Should().Be(2);
@@ -388,7 +388,7 @@ public partial class PrintedMoneyScaleCheckServiceTests
         await Run();
         var files = Files();
         files
-            .When(manager => manager.GetContent(Arg.Any<File>()))
+            .When(manager => manager.OpenRead(Arg.Any<File>()))
             .Do(_ =>
                 DbContext
                     .Set<PrintedMoneyScaleCheck>()

@@ -1111,7 +1111,9 @@ public partial class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTe
             (typeof(IssuerCoverStatementRepository), new IssuerCoverStatementRepository(context))
         );
         var fileManager = Substitute.For<IFileManager>();
-        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
+        fileManager
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return new XbrlFactExtractionService(
             scopeFactory,
             new InlineXbrlParser(),

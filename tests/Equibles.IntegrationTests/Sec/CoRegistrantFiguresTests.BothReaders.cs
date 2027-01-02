@@ -253,15 +253,12 @@ public partial class CoRegistrantFiguresTests
     private async Task Parse(Func<Task> onOpen = null)
     {
         var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(call => Read(call.Arg<File>()));
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async call =>
-            {
-                var bytes = ((File)call[0]).FileContent.Bytes;
-                if (onOpen != null)
-                    await onOpen();
-                return bytes;
-            });
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async call =>
+                new MemoryStream(await Read(call.Arg<File>()), writable: false)
+            );
         var scopes = Substitute.For<IServiceScopeFactory>();
         scopes
             .CreateScope()
@@ -287,6 +284,14 @@ public partial class CoRegistrantFiguresTests
                     .CreateScope();
             });
         await new StatementParser(scopes).Run();
+
+        async Task<byte[]> Read(File file)
+        {
+            var bytes = file.FileContent.Bytes;
+            if (onOpen != null)
+                await onOpen();
+            return bytes;
+        }
     }
 
     private sealed class StatementParser(IServiceScopeFactory scopes)

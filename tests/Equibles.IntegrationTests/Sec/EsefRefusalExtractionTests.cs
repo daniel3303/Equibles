@@ -116,11 +116,11 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         var files = Substitute.For<IFileManager>();
         var reads = 0;
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
                 ++reads == 1
                     ? throw new IOException("The store did not answer.")
-                    : ((File)call[0]).FileContent.Bytes
+                    : new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false)
             );
 
         await Sweep(files);
@@ -140,11 +140,11 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         var reads = 0;
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
                 ++reads == 1
                     ? throw new IOException("The store did not answer.")
-                    : ((File)call[0]).FileContent.Bytes
+                    : new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false)
             );
 
         await Sweep(files);
@@ -167,8 +167,8 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         var reads = 0;
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns<byte[]>(_ =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Stream>(_ =>
             {
                 reads++;
                 throw new IOException("The store did not answer.");
@@ -197,7 +197,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         await Sweep(files);
         await Sweep(files);
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         (await Stored(document))
             .XbrlFactsVersion.Should()
             .Be(XbrlFactExtractionService.CurrentVersion);
@@ -284,7 +284,9 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
     private static IFileManager Files()
     {
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return files;
     }
 

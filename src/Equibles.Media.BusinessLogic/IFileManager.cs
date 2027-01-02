@@ -27,7 +27,10 @@ public interface IFileManager
     /// <summary>Reads a file's full bytes, dispatching on where it is stored.</summary>
     public Task<byte[]> GetContent(File file);
 
-    /// <summary>Opens a read stream over a file's bytes, dispatching on where it is stored. The caller disposes it.</summary>
+    /// <summary>
+    /// Opens a read stream over a file's bytes, dispatching on where it is stored. The caller disposes it.
+    /// Returns null for a database file with no backing bytes.
+    /// </summary>
     public Task<Stream> OpenRead(File file);
 
     public void DeleteFile(File file);

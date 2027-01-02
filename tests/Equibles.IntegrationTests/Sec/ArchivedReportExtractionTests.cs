@@ -1026,8 +1026,8 @@ public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
         using var shutdown = new CancellationTokenSource();
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns<byte[]>(_ =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Stream>(_ =>
             {
                 if (isShutdown)
                     shutdown.Cancel();
@@ -1129,7 +1129,9 @@ public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
         if (files == null)
         {
             files = Substitute.For<IFileManager>();
-            files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+            files
+                .OpenRead(Arg.Any<File>())
+                .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         }
         return new XbrlFactExtractionService(
             scopes,

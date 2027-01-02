@@ -30,6 +30,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using Xunit;
+using MediaFile = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
 
@@ -814,8 +815,10 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
     {
         var fileManager = Substitute.For<IFileManager>();
         fileManager
-            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
-            .Returns(call => ((Equibles.Media.Data.Models.File)call[0]).FileContent.Bytes);
+            .OpenRead(Arg.Any<MediaFile>())
+            .Returns(call =>
+                new MemoryStream(call.Arg<MediaFile>().FileContent.Bytes, writable: false)
+            );
         return new XbrlFactExtractionService(
             ScopeFactory(),
             new InlineXbrlParser(),
