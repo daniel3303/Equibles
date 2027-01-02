@@ -1,9 +1,8 @@
 namespace Equibles.Mcp.Contracts;
 
 /// <summary>
-/// Optional source of the names of exchange-traded products. A fund's issuer is often a trust with many funds, so a board
-/// that lists one fund's line cannot name it by its issuer. Nothing is registered by default: without a source those rows
-/// show no name.
+/// Optional source of verified names for exchange-traded products. A fund's issuer can be a trust with many funds, so
+/// callers name each product by its own listing. Hosts without a source can use independent product evidence.
 /// </summary>
 public interface IListedProductNameSource
 {

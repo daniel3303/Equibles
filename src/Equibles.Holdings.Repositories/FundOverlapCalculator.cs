@@ -16,13 +16,23 @@ public static class FundOverlapCalculator
             IReadOnlyList<InstitutionalHolding> Holdings
         )> funds,
         DateOnly reportDate
+    ) => Calculate(funds, reportDate, includeNames: true);
+
+    /// <summary>Callers that resolve names after paging can skip loading issuer listing graphs here.</summary>
+    public static FundOverlapResult Calculate(
+        IReadOnlyList<(
+            InstitutionalHolder Holder,
+            IReadOnlyList<InstitutionalHolding> Holdings
+        )> funds,
+        DateOnly reportDate,
+        bool includeNames
     )
     {
         var result = new FundOverlapResult { ReportDate = reportDate };
         if (funds.Count == 0)
             return result;
 
-        var fundAggregates = funds.Select(BuildFundAggregate).ToList();
+        var fundAggregates = funds.Select(fund => BuildFundAggregate(fund, includeNames)).ToList();
 
         foreach (var fund in fundAggregates)
         {
@@ -169,7 +179,8 @@ public static class FundOverlapCalculator
     // the pairwise matrix. A position whose value is pending or unavailable still reports its
     // shares and counts. Portfolio weights divide by the fund's common-share total.
     private static FundAggregate BuildFundAggregate(
-        (InstitutionalHolder Holder, IReadOnlyList<InstitutionalHolding> Holdings) fund
+        (InstitutionalHolder Holder, IReadOnlyList<InstitutionalHolding> Holdings) fund,
+        bool includeNames
     )
     {
         var perStock = fund
@@ -180,7 +191,7 @@ public static class FundOverlapCalculator
                 CommonStockId = g.Key.CommonStockId,
                 ListedTicker = g.Key.ListedTicker,
                 Ticker = g.Key.ListedTicker ?? UsEquityDirectory.MainLine(g.First().Issuer)?.Ticker,
-                Name = ProductName(g.First().Issuer, g.Key.ListedTicker),
+                Name = includeNames ? ProductName(g.First().Issuer, g.Key.ListedTicker) : null,
                 Shares = g.Sum(h => h.Shares),
                 Value = g.Sum(h => h.Value),
             })
