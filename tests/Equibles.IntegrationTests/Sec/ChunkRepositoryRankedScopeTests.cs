@@ -117,7 +117,12 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         var second = AddChunk(visible, 0, "second passage", ticker: "VCTR");
         float[] query = [1, 0, 0];
         DbContext.AddRange(
-            new Embedding { Chunk = nearest, Model = "test", Vector = new Vector(query) },
+            new Embedding
+            {
+                Chunk = nearest,
+                Model = "test",
+                Vector = new Vector(query),
+            },
             new Embedding
             {
                 Chunk = second,
@@ -185,7 +190,12 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         var expected = AddChunk(AddDocument(issuer, earliest), 0, "other material");
         float[] query = [1, 0, 0];
         DbContext.Add(
-            new Embedding { Chunk = expected, Model = "test", Vector = new Vector(query) }
+            new Embedding
+            {
+                Chunk = expected,
+                Model = "test",
+                Vector = new Vector(query),
+            }
         );
         await DbContext.SaveChangesAsync();
 

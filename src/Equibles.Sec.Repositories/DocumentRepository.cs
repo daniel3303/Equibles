@@ -703,9 +703,8 @@ public class DocumentRepository : BaseRepository<Document>
     ) =>
         _visibility != null
             ? WithContent(GetVisibleDocuments(includeFirstSeen), id, cancellationToken)
-            : includeFirstSeen
-                ? GetWithContentIncludingFirstSeen(id, cancellationToken)
-                : GetWithContent(id, cancellationToken);
+        : includeFirstSeen ? GetWithContentIncludingFirstSeen(id, cancellationToken)
+        : GetWithContent(id, cancellationToken);
 
     private static async Task<Document> WithContent(
         IQueryable<Document> documents,
