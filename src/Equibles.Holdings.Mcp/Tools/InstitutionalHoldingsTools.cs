@@ -126,6 +126,7 @@ public class InstitutionalHoldingsTools
 
     // Optional: a host with verified product names answers the rankings with them first.
     private readonly IListedProductNameSource _productNameSource;
+    private readonly IDisplayNameSource _displayNameSource;
     private readonly RankedSecurityDirectory _rankedSecurities;
 
     public InstitutionalHoldingsTools(
@@ -151,11 +152,13 @@ public class InstitutionalHoldingsTools
         FundSeriesRepository fundSeriesRepository = null,
         QuarterFilersReader quarterFilers = null,
         IListedProductNameSource productNameSource = null,
-        RankedSecurityDirectory rankedSecurities = null
+        RankedSecurityDirectory rankedSecurities = null,
+        IDisplayNameSource displayNameSource = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
         _productNameSource = productNameSource;
+        _displayNameSource = displayNameSource;
         _rankedSecurities =
             rankedSecurities
             ?? new RankedSecurityDirectory(
@@ -429,6 +432,14 @@ public class InstitutionalHoldingsTools
                         .ToList()
                 )
                 : null;
+            var company = CompanyNameOf(stock.Id, stock.Name);
+            var names = await McpDisplayNames.Resolve(
+                _displayNameSource,
+                holdings
+                    .Select(h => HolderNameOf(h.Cik, h.InstitutionName))
+                    .Concat(CompanyHeadingRequest(stock, ticker))
+            );
+            var companyName = names.Name(company);
             McpResultCapture.Record(
                 new TopHoldersCapture(
                     stock,
@@ -447,28 +458,36 @@ public class InstitutionalHoldingsTools
                     filterDescription,
                     styleAsOf,
                     holdings
-                        .Select(h => new TopHoldersCaptureRow(
-                            h.Id,
-                            h.InstitutionalHolderId,
-                            h.InstitutionName,
-                            h.Cik,
-                            h.Shares,
-                            h.Value,
-                            totals.PercentOfOutright(h.Shares, h.OptionType),
-                            h.ReportDate,
-                            h.ListedTicker,
-                            h.OptionType,
-                            h.ShareType,
-                            h.EntityType,
-                            h.StyleBand,
-                            IsCarried(h, carriedFrom),
-                            IsCarried(h, carriedFrom)
-                                && withheldCarried != null
-                                && withheldCarried.Contains(h.InstitutionalHolderId)
-                        ))
+                        .Select(h =>
+                            new TopHoldersCaptureRow(
+                                h.Id,
+                                h.InstitutionalHolderId,
+                                names.Name(HolderNameOf(h.Cik, h.InstitutionName)),
+                                h.Cik,
+                                h.Shares,
+                                h.Value,
+                                totals.PercentOfOutright(h.Shares, h.OptionType),
+                                h.ReportDate,
+                                h.ListedTicker,
+                                h.OptionType,
+                                h.ShareType,
+                                h.EntityType,
+                                h.StyleBand,
+                                IsCarried(h, carriedFrom),
+                                IsCarried(h, carriedFrom)
+                                    && withheldCarried != null
+                                    && withheldCarried.Contains(h.InstitutionalHolderId)
+                            )
+                            {
+                                FiledName = h.InstitutionName,
+                            }
+                        )
                         .ToList(),
                     carriedFrom == null ? withheld : []
                 )
+                {
+                    CompanyName = companyName,
+                }
             );
 
             var table = RenderAdjustedTopHoldersTable(
@@ -487,7 +506,9 @@ public class InstitutionalHoldingsTools
                 carriedFrom,
                 withheld,
                 withheldCarried,
-                _institutionLinkBuilder
+                _institutionLinkBuilder,
+                names,
+                companyName
             );
             var advisedNote = await AdvisedFundsNote(
                 stock,
@@ -710,10 +731,44 @@ public class InstitutionalHoldingsTools
         );
     }
 
-    private static string StockListingLabel(EquityIssuer stock, string ticker) =>
+    private static DisplayNameRequest HolderNameOf(string cik, string name) =>
+        new DisplayNameRequest.InstitutionalHolder(cik, name);
+
+    private static DisplayNameRequest CompanyNameOf(Guid id, string name) =>
+        new DisplayNameRequest.Company(id, name);
+
+    private static IEnumerable<DisplayNameRequest> CompanyHeadingRequest(
+        EquityIssuer stock,
+        string ticker
+    ) =>
+        SecondaryTickerPolicy.RequiresExactListingScope(stock, ticker)
+            ? []
+            : [CompanyNameOf(stock.Id, stock.Name)];
+
+    private static string StockListingLabel(
+        EquityIssuer stock,
+        string ticker,
+        string companyName = null
+    ) =>
         SecondaryTickerPolicy.RequiresExactListingScope(stock, ticker)
             ? ticker
-            : $"{stock.Name} ({ticker})";
+            : $"{companyName ?? stock.Name} ({ticker})";
+
+    private async Task<string> ResolveCompanyHeading(EquityIssuer stock, string ticker)
+    {
+        var names = await McpDisplayNames.Resolve(
+            _displayNameSource,
+            CompanyHeadingRequest(stock, ticker)
+        );
+        return names.Name(CompanyNameOf(stock.Id, stock.Name));
+    }
+
+    private async Task<string> ResolveHolderHeading(InstitutionalHolder holder)
+    {
+        var request = HolderNameOf(holder.Cik, holder.Name);
+        var names = await McpDisplayNames.Resolve(_displayNameSource, [request]);
+        return names.Name(request);
+    }
 
     private static string RenderAdjustedTopHoldersTable(
         EquityIssuer stock,
@@ -731,7 +786,9 @@ public class InstitutionalHoldingsTools
         DateOnly? carriedFrom = null,
         IReadOnlyList<Equibles.Holdings.BusinessLogic.Models.HoldingsExcludedFiler> withheld = null,
         IReadOnlySet<Guid> withheldCarried = null,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        McpDisplayNames names = null,
+        string companyName = null
     )
     {
         IReadOnlySet<Guid> withheldIds = withheldCarried ?? new HashSet<Guid>();
@@ -751,7 +808,7 @@ public class InstitutionalHoldingsTools
             .ToList();
         var withPage = links.Any(url => !string.IsNullOrEmpty(url));
         var result = MarkdownTable.Start(
-            $"Top institutional holders of {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}:",
+            $"Top institutional holders of {StockListingLabel(stock, ticker, companyName)} as of {FormatDate(targetDate)}:",
             subtitle,
             "| # | Institution | CIK | Type | Shares | Value ($M) | % of common shares held by 13F filers | Holder Type | Style |"
                 + (withPage ? " Page |" : ""),
@@ -773,10 +830,12 @@ public class InstitutionalHoldingsTools
                 // The combined view prices a carried row at its own quarter's close, so the row
                 // says which quarter it is; unmarked, it reads as a position filed for targetDate.
                 // A carried row of a filer that reported and withheld its book is not "not yet filed".
+                var name = names?.Name(HolderNameOf(h.Cik, h.InstitutionName)) ?? h.InstitutionName;
+                var cell = name == h.InstitutionName ? name : MarkdownTable.EscapeCell(name);
                 var institution =
-                    !IsCarried(h, carriedFrom) ? h.InstitutionName
-                    : withheldIds.Contains(h.InstitutionalHolderId) ? $"{h.InstitutionName} \u2020"
-                    : $"{h.InstitutionName} \\*";
+                    !IsCarried(h, carriedFrom) ? cell
+                    : withheldIds.Contains(h.InstitutionalHolderId) ? $"{cell} \u2020"
+                    : $"{cell} \\*";
                 return $"| {offset + rank} | {institution} | "
                     + $"{MarkdownTable.EscapeCell(h.Cik, "—")} | "
                     + $"{positionType} | "
@@ -1014,7 +1073,8 @@ public class InstitutionalHoldingsTools
                 anchor,
                 coverage,
                 withheld,
-                _institutionLinkBuilder
+                _institutionLinkBuilder,
+                await ResolveCompanyHeading(stock, ticker)
             );
         }
     }
@@ -1075,11 +1135,12 @@ public class InstitutionalHoldingsTools
             DateOnly,
             IReadOnlyList<Equibles.Holdings.BusinessLogic.Models.HoldingsExcludedFiler>
         > withheld,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        string companyName = null
     )
     {
         var result = MarkdownTable.Start(
-            $"Institutional ownership history for {StockListingLabel(stock, ticker)}:",
+            $"Institutional ownership history for {StockListingLabel(stock, ticker, companyName)}:",
             "| Report Date | Institutions | Total Shares | Total Value ($M) | Total share chg (all filers, vs prior quarter) | Like-for-like chg (filers in both quarters) |",
             "|------------|-------------|-------------|-----------------|--------|--------|"
         );
@@ -1224,7 +1285,8 @@ public class InstitutionalHoldingsTools
                 maxPeriods,
                 line: line
             );
-            return history.Unavailable ?? RenderHolderMix(stock, ticker, mixDimension, history);
+            return history.Unavailable
+                ?? RenderHolderMix(stock, ticker, mixDimension, history, await ResolveCompanyHeading(stock, ticker));
         }
     }
 
@@ -1232,7 +1294,8 @@ public class InstitutionalHoldingsTools
         EquityIssuer stock,
         string ticker,
         HolderMixDimension dimension,
-        HolderMixHistory history
+        HolderMixHistory history,
+        string companyName = null
     )
     {
         var quarters = history.Quarters;
@@ -1257,7 +1320,7 @@ public class InstitutionalHoldingsTools
             $"| {HolderBucketTokens.Label(dimension)} | {string.Join(" | ", quarters.Select(Column))} | Chg (like-for-like) | New | Exited | Filers |";
         var separator = $"|---|{string.Join("|", quarters.Select(_ => "---"))}|---|---|---|---|";
         var result = MarkdownTable.Start(
-            $"Holder mix of {StockListingLabel(stock, ticker)} by {HolderBucketTokens.Label(dimension).ToLowerInvariant()}: each bucket's share of 13F common shares",
+            $"Holder mix of {StockListingLabel(stock, ticker, companyName)} by {HolderBucketTokens.Label(dimension).ToLowerInvariant()}: each bucket's share of 13F common shares",
             header,
             separator
         );
@@ -1598,6 +1661,14 @@ public class InstitutionalHoldingsTools
                 var seriesNames = await LoadFundSeriesNames(
                     holdings.Select(h => (h.EquityIssuerId, ListedTickerOf(h)))
                 );
+                var holderRequest = HolderNameOf(holder.Cik, holder.Name);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    holdings
+                        .Where(h => h.Issuer != null && PortfolioSeriesName(h, seriesNames) == null)
+                        .Select(h => CompanyNameOf(h.EquityIssuerId, h.Issuer.Name))
+                        .Append(holderRequest)
+                );
 
                 McpResultCapture.Record(
                     new InstitutionPortfolioCapture(
@@ -1626,7 +1697,7 @@ public class InstitutionalHoldingsTools
                                     h.EquityIssuerId,
                                     listedTicker,
                                     UsEquityDirectory.MainLine(h.Issuer)?.Ticker,
-                                    PortfolioRowName(h, seriesNames),
+                                    PortfolioRowName(h, seriesNames, names),
                                     h.OptionType,
                                     h.ShareType,
                                     shares,
@@ -1636,10 +1707,16 @@ public class InstitutionalHoldingsTools
                                     facts?.HeldSinceCoverageStart == true,
                                     facts?.CostStatus,
                                     RestatedCostPerShare(facts, h.Shares, shares)
-                                );
+                                )
+                                {
+                                    FiledIssuerName = h.Issuer?.Name,
+                                };
                             })
                             .ToList()
                     )
+                    {
+                        HolderName = names.Name(holderRequest),
+                    }
                 );
 
                 return RenderInstitutionPortfolioWithLinks(
@@ -1656,7 +1733,8 @@ public class InstitutionalHoldingsTools
                     declaringFiling,
                     JoinNotes(matchNote, dateNote),
                     _institutionLinkBuilder,
-                    seriesNames
+                    seriesNames,
+                    names
                 );
             },
             "GetInstitutionPortfolio",
@@ -1667,14 +1745,22 @@ public class InstitutionalHoldingsTools
     private static string ListedTickerOf(InstitutionalHolding holding) =>
         holding.ListedTicker ?? UsEquityDirectory.MainLine(holding.Issuer)?.Ticker;
 
-    private static string PortfolioRowName(
+    private static string PortfolioSeriesName(
         InstitutionalHolding holding,
         IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames
     ) =>
         ListedTickerOf(holding) is { } ticker
-        && seriesNames?.GetValueOrDefault((holding.EquityIssuerId, ticker)) is { } seriesName
-            ? seriesName
-            : holding.Issuer?.Name;
+            ? seriesNames?.GetValueOrDefault((holding.EquityIssuerId, ticker))
+            : null;
+
+    private static string PortfolioRowName(
+        InstitutionalHolding holding,
+        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames,
+        McpDisplayNames names
+    ) =>
+        PortfolioSeriesName(holding, seriesNames)
+        ?? names?.Name(CompanyNameOf(holding.EquityIssuerId, holding.Issuer?.Name))
+        ?? holding.Issuer?.Name;
 
     private async Task<
         IReadOnlyDictionary<(Guid IssuerId, string Ticker), string>
@@ -1683,28 +1769,60 @@ public class InstitutionalHoldingsTools
             ? new Dictionary<(Guid, string), string>()
             : await _fundSeriesRepository.LoadNames(listings);
 
-    private async Task NameFundSeries(IReadOnlyCollection<FundOverlapRow> rows)
+    private async Task<McpDisplayNames> NamePortfolioRows(
+        IReadOnlyCollection<FundOverlapRow> rows,
+        IEnumerable<InstitutionalHolder> holders
+    )
     {
-        var names = await LoadFundSeriesNames(rows.Select(row => (row.CommonStockId, row.Ticker)));
-        foreach (var row in rows)
-            if (
-                row.Ticker != null
-                && names.TryGetValue((row.CommonStockId, row.Ticker), out var name)
+        var series = await LoadFundSeriesNames(rows.Select(row => (row.CommonStockId, row.Ticker)));
+        var positions = rows
+            .Select(row =>
+                (
+                    Row: row,
+                    Series: row.Ticker == null
+                        ? null
+                        : series.GetValueOrDefault((row.CommonStockId, row.Ticker)),
+                    Company: CompanyNameOf(row.CommonStockId, row.Name)
+                )
             )
-                row.Name = name;
+            .ToList();
+        var names = await McpDisplayNames.Resolve(
+            _displayNameSource,
+            positions.Where(p => p.Series == null).Select(p => p.Company)
+                .Concat(holders.Select(h => HolderNameOf(h.Cik, h.Name)))
+        );
+        foreach (var position in positions)
+            position.Row.Name = position.Series ?? names.Name(position.Company);
+        return names;
     }
 
-    private async Task NameFundSeries(IReadOnlyCollection<StockPositionChange> rows)
+    private async Task<string> NamePositionChanges(
+        IReadOnlyCollection<StockPositionChange> rows,
+        InstitutionalHolder holder
+    )
     {
-        var names = await LoadFundSeriesNames(
+        var series = await LoadFundSeriesNames(
             rows.Select(row => (row.CommonStockId, row.ListedTicker ?? row.PrimaryTicker))
         );
-        foreach (var row in rows)
-            if (
-                (row.ListedTicker ?? row.PrimaryTicker) is { } ticker
-                && names.TryGetValue((row.CommonStockId, ticker), out var name)
+        var positions = rows
+            .Select(row =>
+                (
+                    Row: row,
+                    Series: (row.ListedTicker ?? row.PrimaryTicker) is { } ticker
+                        ? series.GetValueOrDefault((row.CommonStockId, ticker))
+                        : null,
+                    Company: CompanyNameOf(row.CommonStockId, row.Name)
+                )
             )
-                row.Name = name;
+            .ToList();
+        var request = HolderNameOf(holder.Cik, holder.Name);
+        var names = await McpDisplayNames.Resolve(
+            _displayNameSource,
+            positions.Where(p => p.Series == null).Select(p => p.Company).Append(request)
+        );
+        foreach (var position in positions)
+            position.Row.Name = position.Series ?? names.Name(position.Company);
+        return names.Name(request);
     }
 
     // The figures one portfolio row prints, shared by the answer and its card capture.
@@ -1789,7 +1907,8 @@ public class InstitutionalHoldingsTools
         InstitutionalFiling declaringFiling,
         string notes,
         IInstitutionLinkBuilder institutionLinkBuilder,
-        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames = null
+        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames = null,
+        McpDisplayNames names = null
     )
     {
         // The table renders holding ROWS, so the coverage line counts rows — quoting the
@@ -1846,7 +1965,7 @@ public class InstitutionalHoldingsTools
             subtitle = $"Page: {holderPage}\n{subtitle}";
 
         var result = MarkdownTable.Start(
-            $"Portfolio of {holder.Name} (CIK: {holder.Cik}) as of {FormatDate(targetDate)}:",
+            $"Portfolio of {names?.Name(HolderNameOf(holder.Cik, holder.Name)) ?? holder.Name} (CIK: {holder.Cik}) as of {FormatDate(targetDate)}:",
             subtitle,
             "| # | Ticker | Company | Type | Shares | Value ($M) | % of Portfolio | Held (qtrs) | Est. cost/share |",
             "|---|--------|---------|------|--------|-----------|----------------|-------------|-----------------|"
@@ -1865,7 +1984,7 @@ public class InstitutionalHoldingsTools
                 );
                 // Rank is the ABSOLUTE position in the value-ranked rows, so page two
                 // continues 21, 22, … instead of restarting at 1.
-                return $"| {offset + rank} | {listedTicker ?? "—"} | {MarkdownTable.EscapeCell(PortfolioRowName(h, seriesNames), "—")} | "
+                return $"| {offset + rank} | {listedTicker ?? "—"} | {MarkdownTable.EscapeCell(PortfolioRowName(h, seriesNames, names), "—")} | "
                     + $"{PositionType(h.OptionType, h.ShareType)} | "
                     + $"{McpFormat.WholeNumber(shares)} | "
                     + $"{FormatMillions(h.Value)} | "
@@ -1958,6 +2077,10 @@ public class InstitutionalHoldingsTools
                 var entityTypes = await _holderRepository.GetEntityTypes(
                     holders.Select(h => h.Holder.Id).ToList()
                 );
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    holders.Select(h => HolderNameOf(h.Holder.Cik, h.Holder.Name))
+                );
 
                 return RenderSearchInstitutions(
                     query,
@@ -1965,7 +2088,8 @@ public class InstitutionalHoldingsTools
                     holders,
                     entityTypes,
                     totalMatches,
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    names
                 );
             },
             "SearchInstitutions",
@@ -1979,7 +2103,8 @@ public class InstitutionalHoldingsTools
         IReadOnlyList<InstitutionalHolderSearchMatch> holders,
         IReadOnlyDictionary<Guid, HolderEntityType> entityTypes,
         int totalMatches,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        McpDisplayNames names = null
     )
     {
         var links = holders
@@ -1999,8 +2124,12 @@ public class InstitutionalHoldingsTools
             "|------------|-----|---------------|--------------|-----------|------|--------------|-------------|"
                 + (withPage ? "------|" : ""),
             row =>
-                $"| {MarkdownTable.EscapeCell(row.Match.Holder.Name, "—")} | {MarkdownTable.EscapeCell(row.Match.Holder.Cik, "—")} | {FormatOptionalDate(row.Match.LatestReportDate)} | {FormatOptionalDollars(row.Match.ReportedAum)} | {FormatOptionalCount(row.Match.PositionCount)} | {MarkdownTable.EscapeCell(OrDash(row.Match.Holder.City), "—")} | {MarkdownTable.EscapeCell(OrDash(EdgarStateCodes.Decode(row.Match.Holder.StateOrCountry)), "—")} | {HolderBucketTokens.Label(entityTypes.TryGetValue(row.Match.Holder.Id, out var entityType) ? entityType : null)} |"
-                + (withPage ? $" {MarkdownTable.EscapeCell(row.Page, "—")} |" : "")
+            {
+                var holder = row.Match.Holder;
+                var name = names?.Name(HolderNameOf(holder.Cik, holder.Name)) ?? holder.Name;
+                return $"| {MarkdownTable.EscapeCell(name, "—")} | {MarkdownTable.EscapeCell(holder.Cik, "—")} | {FormatOptionalDate(row.Match.LatestReportDate)} | {FormatOptionalDollars(row.Match.ReportedAum)} | {FormatOptionalCount(row.Match.PositionCount)} | {MarkdownTable.EscapeCell(OrDash(holder.City), "—")} | {MarkdownTable.EscapeCell(OrDash(EdgarStateCodes.Decode(holder.StateOrCountry)), "—")} | {HolderBucketTokens.Label(entityTypes.TryGetValue(holder.Id, out var entityType) ? entityType : null)} |"
+                    + (withPage ? $" {MarkdownTable.EscapeCell(row.Page, "—")} |" : "");
+            }
         );
 
         var truncation = McpOutput.TruncationNote(holders.Count, totalMatches);
@@ -2260,8 +2389,6 @@ public class InstitutionalHoldingsTools
                     h.Cik,
                 })
                 .ToDictionaryAsync(h => h.Id);
-            string HolderName(Guid id) =>
-                holders.TryGetValue(id, out var holder) ? holder.Name : "Unknown";
             if (comparison != null)
                 comparison = comparison with
                 {
@@ -2277,6 +2404,19 @@ public class InstitutionalHoldingsTools
 
             if (topBuyers.Count == 0 && topSellers.Count == 0)
                 return $"No comparable quarter-over-quarter movement found for {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}. {(comparison == null ? "No prior quarter is available." : comparison.Note)}";
+
+            DisplayNameRequest HolderRequest(Guid id) =>
+                holders.TryGetValue(id, out var holder)
+                    ? HolderNameOf(holder.Cik, holder.Name)
+                    : HolderNameOf(null, "Unknown");
+            var names = await McpDisplayNames.Resolve(
+                _displayNameSource,
+                topBuyers.Select(m => HolderRequest(m.Id))
+                    .Concat(topSellers.Select(m => HolderRequest(m.Id)))
+                    .Concat(CompanyHeadingRequest(stock, ticker))
+            );
+            var companyName = names.Name(CompanyNameOf(stock.Id, stock.Name));
+            string HolderName(Guid id) => names.Name(HolderRequest(id));
 
             // Flag first-time filers among whole-position buyers: a filer whose FIRST 13F
             // is the target quarter shows its entire book as "new positions", which is
@@ -2303,8 +2443,12 @@ public class InstitutionalHoldingsTools
                 comparison?.ContinuedFrom(id) is { } predecessors ? $"continues {predecessors}"
                 : buyer && firstTimeFilerIds.Contains(id) ? "first 13F this quarter"
                 : null;
-            string RowName(Guid id, bool buyer) =>
-                Remark(id, buyer) is { } remark ? $"{HolderName(id)} ({remark})" : HolderName(id);
+            string RowName(Guid id, bool buyer)
+            {
+                var name = HolderName(id);
+                var cell = name == HolderRequest(id).FiledName ? name : MarkdownTable.EscapeCell(name);
+                return Remark(id, buyer) is { } remark ? $"{cell} ({remark})" : cell;
+            }
             var buyerRows = topBuyers
                 .Select(m =>
                     (
@@ -2373,7 +2517,10 @@ public class InstitutionalHoldingsTools
                     row.CurrentShares,
                     row.DeltaShares,
                     row.DeltaValue
-                );
+                )
+                {
+                    FiledName = HolderRequest(row.Id).FiledName,
+                };
             // A ranked mover implies a comparison, which carries the prior quarter.
             if (comparison != null)
                 McpResultCapture.Record(
@@ -2391,6 +2538,9 @@ public class InstitutionalHoldingsTools
                         sellerRows.Select(row => Captured(row, buyer: false)).ToList(),
                         comparison
                     )
+                    {
+                        CompanyName = companyName,
+                    }
                 );
 
             var comparisonNote =
@@ -2442,7 +2592,8 @@ public class InstitutionalHoldingsTools
                     counts == null
                         ? null
                         : $"Among the filers compared, {McpFormat.WholeNumber(counts.Adding)} added shares ({McpFormat.WholeNumber(counts.NewPositions)} new {(counts.NewPositions == 1 ? "position" : "positions")}) and {McpFormat.WholeNumber(counts.Cutting)} cut ({McpFormat.WholeNumber(counts.SoldOut)} sold out)."
-                )
+                ),
+                companyName
             );
         }
     }
@@ -2521,12 +2672,13 @@ public class InstitutionalHoldingsTools
             long DeltaShares,
             long DeltaValue
         )> topSellers,
-        string windowNote
+        string windowNote,
+        string companyName = null
     )
     {
         var result = new StringBuilder();
         result.AppendLine(
-            $"Top buyers and sellers of {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}"
+            $"Top buyers and sellers of {StockListingLabel(stock, ticker, companyName)} as of {FormatDate(targetDate)}"
         );
         if (previousDate.HasValue)
             result.AppendLine(PriorQuarterSubtitle(previousDate.Value));
@@ -2904,15 +3056,34 @@ public class InstitutionalHoldingsTools
         return result.ToString();
     }
 
-    private Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> LoadRankedLabels(
+    private async Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> LoadRankedLabels(
         IEnumerable<RankedSecurity> securities
-    ) =>
-        _rankedSecurities.Label(
+    )
+    {
+        var labels = await _rankedSecurities.Label(
             securities,
             _productNameSource == null
                 ? null
                 : listingIds => _productNameSource.ResolveExchangeTraded(listingIds)
         );
+        if (_displayNameSource == null)
+            return labels;
+        var names = await McpDisplayNames.Resolve(
+            _displayNameSource,
+            labels
+                .Where(pair => pair.Key.EquityListingId == null)
+                .Select(pair => CompanyNameOf(pair.Key.EquityIssuerId, pair.Value.Name))
+        );
+        return labels.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Key.EquityListingId == null
+                ? pair.Value with
+                {
+                    Name = names.Name(CompanyNameOf(pair.Key.EquityIssuerId, pair.Value.Name)),
+                }
+                : pair.Value
+        );
+    }
 
     // A product nothing names shows a dash, never its trust's name.
     private static (string Ticker, string Name) RankedCells(
@@ -3137,6 +3308,12 @@ public class InstitutionalHoldingsTools
         var labels = await LoadRankedLabels(
             shown.Where(row => row.EquityListingId != null).Select(row => row.Security)
         );
+        var names = await McpDisplayNames.Resolve(
+            _displayNameSource,
+            shown
+                .Where(row => row.EquityListingId == null)
+                .Select(row => CompanyNameOf(row.Security.EquityIssuerId, row.Name))
+        );
         var label = sort == StockSignalsSort.Crowding ? "crowding" : "conviction";
         var result = new StringBuilder();
         result.AppendLine(
@@ -3157,7 +3334,7 @@ public class InstitutionalHoldingsTools
                 var signals = row.Signals;
                 var (ticker, name) =
                     row.EquityListingId == null
-                        ? (row.Ticker, MarkdownTable.EscapeCell(row.Name))
+                        ? (row.Ticker, MarkdownTable.EscapeCell(names.Name(CompanyNameOf(row.Security.EquityIssuerId, row.Name))))
                         : RankedCells(labels, row.Security);
                 return $"| {rank} | {ticker} | {name} | "
                     + $"{McpFormat.WholeNumber(signals.Filers)} | "
@@ -3326,7 +3503,8 @@ public class InstitutionalHoldingsTools
                         profile,
                         links,
                         reportingParent,
-                        _institutionLinkBuilder
+                        _institutionLinkBuilder,
+                        await ResolveHolderHeading(holder)
                     )
                     + adviserHistory
                     + RenderStatedStrategy(statedStrategy)
@@ -3681,7 +3859,8 @@ public class InstitutionalHoldingsTools
                     latestBenchmarks,
                     notes,
                     links,
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    await ResolveHolderHeading(holder)
                 );
             },
             "GetInstitutionStyleHistory",
@@ -3698,7 +3877,8 @@ public class InstitutionalHoldingsTools
         IReadOnlyList<HolderQuarterlyBenchmarkActiveShare> latestBenchmarks,
         string notes,
         IReadOnlyList<HolderLinkRow> links,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        string holderName = null
     )
     {
         var result = new StringBuilder();
@@ -3706,7 +3886,7 @@ public class InstitutionalHoldingsTools
         if (rows.Count == 0)
         {
             result.AppendLine(
-                $"No style measurements for **{holder.Name}** (CIK {holder.Cik}); {StyleMeasuredWhen}."
+                $"No style measurements for **{holderName ?? holder.Name}** (CIK {holder.Cik}); {StyleMeasuredWhen}."
             );
             if (!string.IsNullOrEmpty(holderPage))
                 result.AppendLine($"Page: {holderPage}");
@@ -3718,7 +3898,7 @@ public class InstitutionalHoldingsTools
 
         var latest = rows[0];
         result.AppendLine(
-            $"Style history of **{holder.Name}** (CIK {holder.Cik}), {rows.Count} measured {(rows.Count == 1 ? "quarter" : "quarters")} through {FormatDate(latest.ReportDate)}"
+            $"Style history of **{holderName ?? holder.Name}** (CIK {holder.Cik}), {rows.Count} measured {(rows.Count == 1 ? "quarter" : "quarters")} through {FormatDate(latest.ReportDate)}"
         );
         if (!string.IsNullOrEmpty(holderPage))
             result.AppendLine($"Page: {holderPage}");
@@ -3873,11 +4053,12 @@ public class InstitutionalHoldingsTools
         InstitutionalHolderProfile profile,
         IReadOnlyList<HolderLinkRow> links,
         ReportingParentRow reportingParent,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        string holderName = null
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Portfolio summary — **{holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine($"Portfolio summary — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
         if (previousDate.HasValue)
             result.AppendLine(PriorQuarterSubtitle(previousDate.Value));
         if (notes != null)
@@ -4083,11 +4264,12 @@ public class InstitutionalHoldingsTools
         List<IndustryAllocationSlice> slices,
         string groupLabel,
         string notes,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        string holderName = null
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Sector allocation — **{holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine($"Sector allocation — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
         var holderPage = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
         if (!string.IsNullOrEmpty(holderPage))
             result.AppendLine($"Page: {holderPage}");
@@ -4178,7 +4360,8 @@ public class InstitutionalHoldingsTools
                     slices,
                     normalizedGroupBy == "sector" ? "Sector" : "Industry",
                     notes,
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    await ResolveHolderHeading(holder)
                 );
             },
             "GetInstitutionSectorAllocation",
@@ -4262,17 +4445,20 @@ public class InstitutionalHoldingsTools
                 // the Increased/Reduced/Unchanged split can flip, so re-bucket those. Δ Value is
                 // split-invariant and drives the ordering — left untouched.
                 await RestateAndRebucketQuarterlyActivity(grouped, targetDate, priorDate.Value);
-                await NameFundSeries(grouped.Values.SelectMany(rows => rows).ToList());
+                var sections = QuarterlyActivitySections(grouped, normalizedBucket, maxResults);
+                var holderName = await NamePositionChanges(
+                    sections.SelectMany(s => s.Rows).ToList(),
+                    holder
+                );
 
                 return RenderQuarterlyActivityWithLinks(
                     holder,
                     targetDate,
                     priorDate.Value,
-                    grouped,
-                    normalizedBucket,
-                    maxResults,
+                    sections,
                     JoinNotes(matchNote, dateNote),
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    holderName
                 );
             },
             "GetInstitutionQuarterlyActivity",
@@ -4293,22 +4479,19 @@ public class InstitutionalHoldingsTools
             holder,
             targetDate,
             priorDate,
-            grouped,
-            normalizedBucket,
-            maxResults,
+            QuarterlyActivitySections(grouped, normalizedBucket, maxResults),
             notes,
             null
         );
 
-    private static string RenderQuarterlyActivityWithLinks(
-        InstitutionalHolder holder,
-        DateOnly targetDate,
-        DateOnly priorDate,
+    private static List<(
+        string Label,
+        List<StockPositionChange> Rows,
+        int Total
+    )> QuarterlyActivitySections(
         Dictionary<StockPositionChangeType, List<StockPositionChange>> grouped,
         string normalizedBucket,
-        int maxResults,
-        string notes,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        int maxResults
     )
     {
         var sections = new (StockPositionChangeType Type, string Label)[]
@@ -4318,9 +4501,35 @@ public class InstitutionalHoldingsTools
             (StockPositionChangeType.Reduced, "Reduced"),
             (StockPositionChangeType.Exited, "Exited"),
         };
+        return sections
+            .Where(section =>
+                string.IsNullOrEmpty(normalizedBucket)
+                || section.Label.ToLowerInvariant() == normalizedBucket
+            )
+            .Select(s =>
+            {
+                var rows = grouped[s.Type];
+                return (
+                    s.Label,
+                    rows.OrderByDescending(r => Math.Abs(r.DeltaValue)).Take(maxResults).ToList(),
+                    rows.Count
+                );
+            })
+            .ToList();
+    }
 
+    private static string RenderQuarterlyActivityWithLinks(
+        InstitutionalHolder holder,
+        DateOnly targetDate,
+        DateOnly priorDate,
+        IReadOnlyList<(string Label, List<StockPositionChange> Rows, int Total)> sections,
+        string notes,
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        string holderName = null
+    )
+    {
         var result = new StringBuilder();
-        result.AppendLine($"Quarterly activity — **{holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine($"Quarterly activity — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
         var holderPage = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
         if (!string.IsNullOrEmpty(holderPage))
             result.AppendLine($"Page: {holderPage}");
@@ -4330,19 +4539,9 @@ public class InstitutionalHoldingsTools
         result.AppendLine();
 
         var rendered = 0;
-        var selectedSections = sections.Where(s =>
-            string.IsNullOrEmpty(normalizedBucket) || s.Label.ToLowerInvariant() == normalizedBucket
-        );
-        foreach (var section in selectedSections)
-        {
-            var bucketRows = grouped[section.Type];
-            var rows = bucketRows
-                .OrderByDescending(r => Math.Abs(r.DeltaValue))
-                .Take(maxResults)
-                .ToList();
-            if (AppendActivitySection(result, section.Label, rows, bucketRows.Count))
+        foreach (var section in sections)
+            if (AppendActivitySection(result, section.Label, section.Rows, section.Total))
                 rendered++;
-        }
 
         if (rendered == 0)
         {
@@ -4461,7 +4660,10 @@ public class InstitutionalHoldingsTools
                     selected
                 );
 
-                await NameFundSeries(overlap.Rows.Take(maxResults).ToList());
+                var names = await NamePortfolioRows(
+                    overlap.Rows.Take(maxResults).ToList(),
+                    [holder1, holder2]
+                );
 
                 return RenderOverlapTableWithLinks(
                     holder1,
@@ -4470,7 +4672,8 @@ public class InstitutionalHoldingsTools
                     overlap,
                     maxResults,
                     JoinNotes(matchNote1, matchNote2, dateNote),
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    names
                 );
             },
             "CompareInstitutionPortfolios",
@@ -4530,11 +4733,12 @@ public class InstitutionalHoldingsTools
         FundOverlapResult overlap,
         int maxResults,
         string notes,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        McpDisplayNames names = null
     )
     {
         var title =
-            $"Portfolio overlap — **{holder1.Name}** vs **{holder2.Name}** as of {FormatDate(selected)}";
+            $"Portfolio overlap — **{names?.Name(HolderNameOf(holder1.Cik, holder1.Name)) ?? holder1.Name}** vs **{names?.Name(HolderNameOf(holder2.Cik, holder2.Name)) ?? holder2.Name}** as of {FormatDate(selected)}";
         var page1 = institutionLinkBuilder?.BuildInstitutionUrl(holder1.Cik, holder1.Name);
         var page2 = institutionLinkBuilder?.BuildInstitutionUrl(holder2.Cik, holder2.Name);
         if (!string.IsNullOrEmpty(page1))
@@ -4549,8 +4753,9 @@ public class InstitutionalHoldingsTools
         for (var i = 0; i < overlap.Funds.Count; i++)
         {
             var fund = overlap.Funds[i];
+            var name = names?.Name(HolderNameOf(fund.HolderCik, fund.HolderName)) ?? fund.HolderName;
             result.AppendLine(
-                $"| {(char)('A' + i)}: {fund.HolderName} | {McpFormat.WholeNumber(fund.PositionCount)} positions, ${FormatMillions(fund.TotalValue)}M |"
+                $"| {(char)('A' + i)}: {(name == fund.HolderName ? name : MarkdownTable.EscapeCell(name))} | {McpFormat.WholeNumber(fund.PositionCount)} positions, ${FormatMillions(fund.TotalValue)}M |"
             );
         }
         result.AppendLine(
@@ -4702,7 +4907,10 @@ public class InstitutionalHoldingsTools
                     .ThenByDescending(x => x.Row.CombinedValue)
                     .ToList();
                 var rowsWithConsensus = matchingRows.Take(maxResults).ToList();
-                await NameFundSeries(rowsWithConsensus.Select(x => x.Row).ToList());
+                var displayNames = await NamePortfolioRows(
+                    rowsWithConsensus.Select(x => x.Row).ToList(),
+                    holders
+                );
 
                 return RenderConsensusHoldingsTableWithLinks(
                     holders,
@@ -4711,7 +4919,8 @@ public class InstitutionalHoldingsTools
                     rowsWithConsensus,
                     matchingRows.Count,
                     dateNote,
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    displayNames
                 );
             },
             "GetInstitutionConsensusHoldings",
@@ -4760,7 +4969,8 @@ public class InstitutionalHoldingsTools
         List<(FundOverlapRow Row, int HeldBy)> rowsWithConsensus,
         int totalMatchingRows,
         string notes,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        McpDisplayNames names = null
     )
     {
         var result = new StringBuilder();
@@ -4777,7 +4987,8 @@ public class InstitutionalHoldingsTools
         {
             var page = institutionLinkBuilder?.BuildInstitutionUrl(h.Cik, h.Name);
             var pagePart = string.IsNullOrEmpty(page) ? "" : $" — Page: {page}";
-            result.AppendLine($"- {h.Name} (CIK {h.Cik}){pagePart}");
+            var name = names?.Name(HolderNameOf(h.Cik, h.Name)) ?? h.Name;
+            result.AppendLine($"- {name} (CIK {h.Cik}){pagePart}");
         }
         result.AppendLine();
 

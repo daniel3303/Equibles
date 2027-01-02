@@ -23,4 +23,8 @@ public sealed record TopHoldersCaptureRow(
     HolderStyleBand? StyleBand,
     bool Carried,
     bool Withheld
-);
+)
+{
+    /// <summary>The holder name on file, also used to build its canonical link.</summary>
+    public string FiledName { get; init; } = Name;
+}

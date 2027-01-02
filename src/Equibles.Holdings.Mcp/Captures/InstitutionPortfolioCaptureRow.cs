@@ -23,4 +23,8 @@ public sealed record InstitutionPortfolioCaptureRow(
     bool HeldSinceCoverageStart,
     HolderCostStatus? CostStatus,
     decimal? EstimatedCostPerShare
-);
+)
+{
+    /// <summary>The original issuer directory name, including when a fund series supplies <see cref="CompanyName"/>.</summary>
+    public string FiledIssuerName { get; init; } = CompanyName;
+}

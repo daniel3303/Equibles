@@ -22,4 +22,8 @@ public sealed record InstitutionalActivityCapture(
     IReadOnlyList<InstitutionalActivityCaptureRow> Buyers,
     IReadOnlyList<InstitutionalActivityCaptureRow> Sellers,
     HoldingsComparisonStatus Comparison
-);
+)
+{
+    /// <summary>The issuer display name. Exact listing headings still use the listing ticker.</summary>
+    public string CompanyName { get; init; } = Stock?.Name;
+}

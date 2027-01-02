@@ -38,6 +38,7 @@ public class HolderSignalsTools
     private readonly HolderSignalsReader _signalsReader;
     private readonly HolderTargetsReader _targetsReader;
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
+    private readonly IDisplayNameSource _displayNameSource;
     private readonly McpToolRunner _runner;
 
     // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
@@ -50,7 +51,8 @@ public class HolderSignalsTools
         ErrorManager errorManager,
         ILogger<HolderSignalsTools> logger,
         IInstitutionLinkBuilder institutionLinkBuilder = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        IDisplayNameSource displayNameSource = null
     )
     {
         _retiredTickers = retiredTickers;
@@ -58,6 +60,7 @@ public class HolderSignalsTools
         _signalsReader = signalsReader;
         _targetsReader = targetsReader;
         _institutionLinkBuilder = institutionLinkBuilder;
+        _displayNameSource = displayNameSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -82,15 +85,24 @@ public class HolderSignalsTools
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var view = await _signalsReader.Read(stock, readTicker, maxHolders);
-                var label = Label(stock, view.ListedTicker);
+                var company = CompanyNameOf(stock.Id, stock.Name);
+                var peersShown = Math.Clamp(maxPeers, 0, 20);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    view.Peers.Take(peersShown).Select(peer => CompanyNameOf(peer.IssuerId, peer.Name))
+                        .Concat(view.ConvictionHolders.Select(holder => HolderNameOf(holder.Cik, holder.Name)))
+                        .Append(company)
+                );
+                var label = Label(stock, view.ListedTicker, names.Name(company));
                 return retired.Lead(
                     view.Unavailable != null
                         ? $"{label}: {view.Unavailable}"
                         : RenderSignals(
                             label,
                             view,
-                            Math.Clamp(maxPeers, 0, 20),
-                            _institutionLinkBuilder
+                            peersShown,
+                            _institutionLinkBuilder,
+                            names
                         )
                 );
             },
@@ -156,11 +168,16 @@ public class HolderSignalsTools
                         : StockHolderTargetSort.PeerValue,
                     McpLimit.Clamp(maxResults)
                 );
-                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker));
+                var company = CompanyNameOf(stock.Id, stock.Name);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    targets.Targets.Select(target => HolderNameOf(target.Cik, target.Name)).Append(company)
+                );
+                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker), names.Name(company));
                 return retired.Lead(
                     targets.Unavailable != null
                         ? $"{label}: {targets.Unavailable}"
-                        : RenderTargets(label, targets, _institutionLinkBuilder)
+                        : RenderTargets(label, targets, _institutionLinkBuilder, names)
                 );
             },
             "GetHolderTargets",
@@ -173,7 +190,8 @@ public class HolderSignalsTools
         string label,
         StockHolderSignalsView view,
         int maxPeers,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        McpDisplayNames names = null
     )
     {
         var current = view.Current;
@@ -319,7 +337,7 @@ public class HolderSignalsTools
                 "|---|--------|---------|-----------------------|------------|",
                 view.Peers.Take(maxPeers).ToList(),
                 (rank, peer) =>
-                    $"| {rank} | {peer.Ticker} | {MarkdownTable.EscapeCell(peer.Name)} | {McpFormat.WholeNumber(peer.SharedHolders)} | {McpFormat.Invariant(peer.Similarity, "F3")} |"
+                    $"| {rank} | {peer.Ticker} | {MarkdownTable.EscapeCell(names?.Name(CompanyNameOf(peer.IssuerId, peer.Name)) ?? peer.Name)} | {McpFormat.WholeNumber(peer.SharedHolders)} | {McpFormat.Invariant(peer.Similarity, "F3")} |"
             );
         }
 
@@ -344,7 +362,7 @@ public class HolderSignalsTools
                     + (withPage ? "------|" : ""),
                 holders,
                 (rank, holder) =>
-                    $"| {rank} | {MarkdownTable.EscapeCell(holder.Name)} | {holder.Cik} | {HolderBucketTokens.Label(holder.EntityType)} | {HolderBucketTokens.StyleLabel(holder.StyleBand)} | {Percent(holder.Weight)} | {Millions(holder.Value)} | {Millions(holder.EquityAum)} |"
+                    $"| {rank} | {MarkdownTable.EscapeCell(names?.Name(HolderNameOf(holder.Cik, holder.Name)) ?? holder.Name)} | {holder.Cik} | {HolderBucketTokens.Label(holder.EntityType)} | {HolderBucketTokens.StyleLabel(holder.StyleBand)} | {Percent(holder.Weight)} | {Millions(holder.Value)} | {Millions(holder.EquityAum)} |"
                     + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
             );
             result.AppendLine();
@@ -358,7 +376,8 @@ public class HolderSignalsTools
     internal static string RenderTargets(
         string label,
         StockHolderTargets targets,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        McpDisplayNames names = null
     )
     {
         var result = new StringBuilder();
@@ -391,7 +410,7 @@ public class HolderSignalsTools
                 + (withPage ? "------|" : ""),
             rows,
             (rank, target) =>
-                $"| {rank} | {MarkdownTable.EscapeCell(target.Name)} | {target.Cik} | {HolderBucketTokens.Label(target.EntityType)} | {HolderBucketTokens.StyleLabel(target.StyleBand)} | {Millions(target.PeerValue)} | {Percent(target.PeerWeight)} | {McpFormat.WholeNumber(target.PeersHeld)} | {string.Join(", ", target.TopPeers)} | {Millions(target.EquityAum)} |"
+                $"| {rank} | {MarkdownTable.EscapeCell(names?.Name(HolderNameOf(target.Cik, target.Name)) ?? target.Name)} | {target.Cik} | {HolderBucketTokens.Label(target.EntityType)} | {HolderBucketTokens.StyleLabel(target.StyleBand)} | {Millions(target.PeerValue)} | {Percent(target.PeerWeight)} | {McpFormat.WholeNumber(target.PeersHeld)} | {string.Join(", ", target.TopPeers)} | {Millions(target.EquityAum)} |"
                 + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
         );
         if (targets.Targets.Count < targets.TotalTargets)
@@ -416,10 +435,16 @@ public class HolderSignalsTools
         : StockHolderSignalsMath.NotRankedReason(row) is { } reason ? $"not ranked: {reason}"
         : "no percentile";
 
-    private static string Label(EquityIssuer stock, string listedTicker) =>
+    private static DisplayNameRequest CompanyNameOf(Guid id, string name) =>
+        new DisplayNameRequest.Company(id, name);
+
+    private static DisplayNameRequest HolderNameOf(string cik, string name) =>
+        new DisplayNameRequest.InstitutionalHolder(cik, name);
+
+    private static string Label(EquityIssuer stock, string listedTicker, string companyName) =>
         listedTicker == null
-            ? $"{stock.Name} ({UsEquityDirectory.MainLine(stock)?.Ticker})"
-            : $"{stock.Name} ({listedTicker})";
+            ? $"{companyName} ({UsEquityDirectory.MainLine(stock)?.Ticker})"
+            : $"{companyName} ({listedTicker})";
 
     private static string FormatDate(DateOnly date) =>
         date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

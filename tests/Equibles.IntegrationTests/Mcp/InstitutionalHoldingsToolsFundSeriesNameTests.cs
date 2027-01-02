@@ -3,11 +3,15 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Mcp.Captures;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -73,7 +77,65 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
                 .And.NotContain("Foreign Claim Fund");
     }
 
-    private InstitutionalHoldingsTools Sut() =>
+    [Fact]
+    public async Task GetInstitutionPortfolio_CompanyDisplayNamesKeepTheSeriesAndCardLabels()
+    {
+        var trust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAAF",
+            Name: "UMBRELLA TRUST",
+            Cik: "0000000501"
+        );
+        var company = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ACME",
+            Name: "ACME INC",
+            Cik: "0000000502"
+        );
+        var holder = new InstitutionalHolder { Cik = "601", Name = "FIRST MANAGER" };
+        DbContext.AddRange(trust, company, holder);
+        DbContext.AddRange(
+            Series(trust, "S000000001", "Alpha Growth Fund", "AAAF"),
+            Holding(trust, holder, Quarter, "AAAF"),
+            Holding(company, holder, Quarter, "ACME")
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var issuerRequest = new DisplayNameRequest.Company(company.Id, company.Name);
+        var holderRequest = new DisplayNameRequest.InstitutionalHolder(holder.Cik, holder.Name);
+        var source = Substitute.For<IDisplayNameSource>();
+        source.Resolve(Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<DisplayNameRequest, string>
+            {
+                [issuerRequest] = "Acme Inc.",
+                [holderRequest] = "First Manager",
+                [new DisplayNameRequest.Company(trust.Id, trust.Name)] = "Umbrella Trust",
+            });
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut(source).GetInstitutionPortfolio(holder.Cik);
+
+        var capture = scope.Get<InstitutionPortfolioCapture>();
+        capture.HolderName.Should().Be("First Manager");
+        capture.Holder.Name.Should().Be(holder.Name);
+        var fund = capture.Rows.Single(row => row.ListedTicker == "AAAF");
+        fund.CompanyName.Should().Be("Alpha Growth Fund");
+        fund.FiledIssuerName.Should().Be(trust.Name);
+        var equity = capture.Rows.Single(row => row.ListedTicker == "ACME");
+        equity.CompanyName.Should().Be("Acme Inc.");
+        equity.FiledIssuerName.Should().Be(company.Name);
+        result.Should().Contain("Portfolio of First Manager")
+            .And.Contain("| AAAF | Alpha Growth Fund |")
+            .And.Contain("| ACME | Acme Inc. |");
+        await source.Received(1).Resolve(
+            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                items.Count == 2 && items.Contains(issuerRequest) && items.Contains(holderRequest)
+            ),
+            Arg.Any<CancellationToken>()
+        );
+        source.ReceivedCalls().Should().ContainSingle();
+    }
+
+    private InstitutionalHoldingsTools Sut(IDisplayNameSource displayNameSource = null) =>
         new(
             new InstitutionalHoldingRepository(DbContext),
             new InstitutionalHolderRepository(DbContext),
@@ -85,7 +147,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             ),
             ErrorManager,
             NullLogger<InstitutionalHoldingsTools>(),
-            fundSeriesRepository: new FundSeriesRepository(DbContext)
+            fundSeriesRepository: new FundSeriesRepository(DbContext),
+            displayNameSource: displayNameSource
         );
 
     private static FundSeries Series(

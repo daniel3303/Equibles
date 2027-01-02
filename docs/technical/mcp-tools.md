@@ -13,6 +13,36 @@ Catalog of the MCP tools exposed by each `*.Mcp` project and the wiring path thr
 - The host pipeline mounts the transport at `/mcp` with `app.MapMcp("/mcp")`.
 - [`ApiKeyMiddleware`](../../src/Equibles.Mcp/Middleware/ApiKeyMiddleware.cs) gates that path via `UseWhen(ctx.Request.Path.StartsWithSegments("/mcp"))`.
 
+### Optional display names
+
+A host can register [`IDisplayNameSource`](../../src/Equibles.Mcp/Contracts/IDisplayNameSource.cs)
+in dependency injection to supply verified spellings for holdings and insider answers. The
+standalone server uses the names on file. The tool resolves one batch for the rows it will
+show, after applying filters, ranking and pagination.
+
+Return each name against the exact
+[`DisplayNameRequest`](../../src/Equibles.Mcp/Contracts/DisplayNameRequest.cs). A company request
+uses the issuer GUID. An institutional holder request uses the CIK exactly as stored. An insider
+request uses the ten-digit padded owner CIK. Each request includes the current name on file.
+A Form 144 request also includes the notice's verbatim seller label, and the current owner name
+when available. Verify the seller named by that particular notice before returning a name. A CIK
+shared with another notice or an owner profile alone does not establish that the sellers are the
+same. Omit a request if its name is stale, unverified or ambiguous. The tool uses the name on
+file in those cases and shows the filed seller label alongside a verified Form 144 display name.
+
+Searches, tickers, canonical institution links and filing attribution continue to use original
+identities and source data. Fund series labels and names supplied by `IListedProductNameSource`
+continue to follow the existing listed-product rules. The name lookup never writes to the
+public application.
+
+For cards drawn from `McpResultCapture`, use the captured presentation labels. Read
+`TopHoldersCapture.CompanyName` and `InstitutionalActivityCapture.CompanyName` for issuer headings
+and honor their existing listing scope. Read `InstitutionPortfolioCapture.HolderName` for the
+portfolio heading, and the row's `CompanyName` for the investment. Holder rows keep their
+original spelling in `FiledName` for building links, and the portfolio capture retains its
+original `Holder`. The Form 4 capture carries the original issuer and owner spellings in
+`FiledCompanyName` and `FiledInsiderName`.
+
 ## Tool catalog
 
 One section per module. Each tool name is exactly what the MCP client sees; the parenthetical class is the source file under `src/Equibles.<Module>.Mcp/Tools/`.

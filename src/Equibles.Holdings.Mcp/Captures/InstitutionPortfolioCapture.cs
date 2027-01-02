@@ -20,4 +20,8 @@ public sealed record InstitutionPortfolioCapture(
     int? DeclaredPositionCount,
     long? DeclaredTotalValue,
     IReadOnlyList<InstitutionPortfolioCaptureRow> Rows
-);
+)
+{
+    /// <summary>The portfolio heading's holder name. <see cref="Holder"/> holds the original identity.</summary>
+    public string HolderName { get; init; } = Holder?.Name;
+}
