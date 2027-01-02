@@ -132,10 +132,7 @@ public class DocumentScraperDeferredRetryTests
             discovery,
             new List<IFilingProcessor>(),
             Options.Create(
-                new DocumentScraperOptions
-                {
-                    DocumentTypesToSync = [DocumentType.TenK],
-                }
+                new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
             ),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),

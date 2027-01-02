@@ -98,12 +98,7 @@ public class DocumentScraperUpdateCompanyMetadataErrorIsolationTests
             Substitute.For<ICompanySyncService>(),
             discovery,
             [],
-            Options.Create(
-                new DocumentScraperOptions
-                {
-                    DocumentTypesToSync = [],
-                }
-            ),
+            Options.Create(new DocumentScraperOptions { DocumentTypesToSync = [] }),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
             errorReporter

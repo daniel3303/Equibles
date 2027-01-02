@@ -367,10 +367,7 @@ public class SecCallerShutdownCancellationTests
             discovery,
             Enumerable.Empty<IFilingProcessor>(),
             Options.Create(
-                new DocumentScraperOptions
-                {
-                    DocumentTypesToSync = [DocumentType.TenK],
-                }
+                new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
             ),
             Options.Create(new WorkerOptions()),
             logger,

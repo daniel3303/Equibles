@@ -212,8 +212,7 @@ public class DocumentScraper : IDocumentScraper
             await _companySyncService.SyncCompaniesFromSecApi(cancellationToken);
             _lastCompanySyncAtUtc = UtcNow;
         }
-        catch (Exception ex)
-            when (!IsStopping(cancellationToken))
+        catch (Exception ex) when (!IsStopping(cancellationToken))
         {
             _logger.LogError(ex, "Company directory sync failed; filings use the stored directory");
             RecordError(result, "Company directory sync", ex);
@@ -246,8 +245,7 @@ public class DocumentScraper : IDocumentScraper
         _departedPassTurn = (_departedPassTurn + 1) % 100;
 
     private bool ShouldSyncCompanies() =>
-        UtcNow - _lastCompanySyncAtUtc
-            >= TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
+        UtcNow - _lastCompanySyncAtUtc >= TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
 
     /// <summary>
     /// The cycle's work list: companies flagged by

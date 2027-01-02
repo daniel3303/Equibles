@@ -181,10 +181,7 @@ public class DocumentScraperProcessCompanyScopeTests
         // == null branch logs a warning and continues, no error recorded.
         var scraper = BuildScraper(
             db,
-            new DocumentScraperOptions
-            {
-                DocumentTypesToSync = [DocumentType.Other],
-            }
+            new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.Other] }
         );
         var result = new ScrapingResult();
 
@@ -201,13 +198,7 @@ public class DocumentScraperProcessCompanyScopeTests
         // Null DocumentTypesToSync makes the foreach throw; the per-company
         // catch must convert that into a recorded error (company is loaded, so
         // the catch's company.Ticker access is safe) rather than propagating.
-        var scraper = BuildScraper(
-            db,
-            new DocumentScraperOptions
-            {
-                DocumentTypesToSync = null,
-            }
-        );
+        var scraper = BuildScraper(db, new DocumentScraperOptions { DocumentTypesToSync = null });
         var result = new ScrapingResult();
 
         await InvokeProcess(scraper, company, result);
@@ -223,10 +214,7 @@ public class DocumentScraperProcessCompanyScopeTests
         EquityIssuer company = SeedCompany(db);
         var scraper = BuildScraper(
             db,
-            new DocumentScraperOptions
-            {
-                DocumentTypesToSync = [DocumentType.TenK],
-            }
+            new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
         );
         db.Remove(company.Presentation);
         db.RemoveRange(company.Securities.SelectMany(security => security.Listings));
@@ -257,10 +245,7 @@ public class DocumentScraperProcessCompanyScopeTests
             );
         var scraper = BuildScraper(
             db,
-            new DocumentScraperOptions
-            {
-                DocumentTypesToSync = [DocumentType.TenK],
-            },
+            new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] },
             companyRepository
         );
         var result = new ScrapingResult();
@@ -296,10 +281,7 @@ public class DocumentScraperProcessCompanyScopeTests
             .Returns(Task.FromCanceled<List<FilingData>>(stopping.Token));
         var scraper = BuildScraper(
             db,
-            new DocumentScraperOptions
-            {
-                DocumentTypesToSync = [DocumentType.TenK],
-            },
+            new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] },
             hostLifetime: lifetime
         );
         var result = new ScrapingResult();
