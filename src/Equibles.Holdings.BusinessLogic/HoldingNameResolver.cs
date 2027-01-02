@@ -71,10 +71,11 @@ public sealed class HoldingNameResolver(
 
         return byHolding.ToDictionary(
             pair => pair.Key,
-            pair => products.Contains(pair.Value)
-                ? hostNames.GetValueOrDefault(pair.Value)
-                    ?? seriesNames?.GetValueOrDefault(pair.Value)
-                : issuerLabels.GetValueOrDefault(pair.Key.IssuerId)?.Name
+            pair =>
+                products.Contains(pair.Value)
+                    ? hostNames.GetValueOrDefault(pair.Value)
+                        ?? seriesNames?.GetValueOrDefault(pair.Value)
+                    : issuerLabels.GetValueOrDefault(pair.Key.IssuerId)?.Name
         );
     }
 

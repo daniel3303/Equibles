@@ -43,11 +43,7 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             Cik: "0000000501",
             SecondaryTickers: ["BBBF"]
         );
-        var other = EquityIssuerSeed.Create(
-            Ticker: "ZZZF",
-            Name: "Other Trust",
-            Cik: "0000000502"
-        );
+        var other = EquityIssuerSeed.Create(Ticker: "ZZZF", Name: "Other Trust", Cik: "0000000502");
         var first = new InstitutionalHolder { Cik = "601", Name = "First Manager" };
         var second = new InstitutionalHolder { Cik = "602", Name = "Second Manager" };
         DbContext.AddRange(trust, other, first, second);
@@ -87,7 +83,9 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
         capture.Rows.Single(row => row.ListedTicker == "EEEF").CompanyName.Should().BeNull();
 
         var beta = UsEquityDirectory.GetOrAddListing(trust, "BBBF");
-        var host = new ProductNames(new Dictionary<Guid, string> { [beta.Id] = "Verified Beta Fund" });
+        var host = new ProductNames(
+            new Dictionary<Guid, string> { [beta.Id] = "Verified Beta Fund" }
+        );
         (await Sut(productNames: host).GetInstitutionPortfolio("601"))
             .Should()
             .Contain("| BBBF | Verified Beta Fund |")
@@ -145,9 +143,19 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             .And.Contain("| MISS | — |")
             .And.Contain("| SOLO | — |");
         if (withHost)
-            names.Requests.Should().ContainSingle().Which.Should().BeEquivalentTo(
-                new[] { live.Id, retired.Id, missing.Id, presentationFund.Presentation.EquityListingId }
-            );
+            names
+                .Requests.Should()
+                .ContainSingle()
+                .Which.Should()
+                .BeEquivalentTo(
+                    new[]
+                    {
+                        live.Id,
+                        retired.Id,
+                        missing.Id,
+                        presentationFund.Presentation.EquityListingId,
+                    }
+                );
     }
 
     [Fact]
@@ -230,11 +238,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
         var answers = new Func<int, Task<string>>[]
         {
             limit => tool.GetInstitutionPortfolio("601", maxResults: limit),
-            limit => tool.GetInstitutionQuarterlyActivity(
-                "601",
-                bucket: "increased",
-                maxResults: limit
-            ),
+            limit =>
+                tool.GetInstitutionQuarterlyActivity("601", bucket: "increased", maxResults: limit),
             limit => tool.CompareInstitutionPortfolios("601", "602", maxResults: limit),
             limit => tool.GetInstitutionConsensusHoldings(["601", "602"], maxResults: limit),
         };
@@ -252,9 +257,11 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             var fullPage = await answer(positions);
             foreach (var product in products)
                 fullPage.Should().Contain($"| {product.Ticker} | Product {product.Ticker} |");
-            names.Requests.Should().ContainSingle().Which.Should().BeEquivalentTo(
-                products.Select(line => line.Id)
-            );
+            names
+                .Requests.Should()
+                .ContainSingle()
+                .Which.Should()
+                .BeEquivalentTo(products.Select(line => line.Id));
             (counter.Commands - before).Should().Be(firstPageCommands);
 
             db.ChangeTracker.Clear();
@@ -292,7 +299,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
     )
     {
         var cik = CikNormalizer.Canonicalize(registrant.Cik);
-        var accession = $"{cik.PadLeft(10, '0')}-25-{Interlocked.Increment(ref _annualReportSequence):D6}";
+        var accession =
+            $"{cik.PadLeft(10, '0')}-25-{Interlocked.Increment(ref _annualReportSequence):D6}";
         return new NCenRegistrantReport
         {
             AccessionNumber = accession,
@@ -309,9 +317,13 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
                     AccessionNumber = accession,
                     ReportEndingPeriod = period,
                     FilingDate = period.AddDays(40),
-                    ExchangeListings = tickers.Select(ticker =>
-                        new NCenFundExchangeListing { Exchange = "XNMS", Ticker = ticker }
-                    ).ToList(),
+                    ExchangeListings = tickers
+                        .Select(ticker => new NCenFundExchangeListing
+                        {
+                            Exchange = "XNMS",
+                            Ticker = ticker,
+                        })
+                        .ToList(),
                 },
             ],
         };
@@ -361,7 +373,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
                 .PadLeft(9, '0'),
         };
 
-    private sealed class ProductNames(IReadOnlyDictionary<Guid, string> names) : IListedProductNameSource
+    private sealed class ProductNames(IReadOnlyDictionary<Guid, string> names)
+        : IListedProductNameSource
     {
         public List<Guid[]> Requests { get; } = [];
 

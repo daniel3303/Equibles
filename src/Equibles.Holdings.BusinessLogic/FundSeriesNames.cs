@@ -119,16 +119,17 @@ public static class FundSeriesNames
                 .ToListAsync(cancellationToken);
             claims.AddRange(
                 listings.SelectMany(listing =>
-                    annualSeries[(listing.RegistrantCik, listing.SeriesId)].Select(fund =>
-                        (
-                            new HolderSecurityKey(
-                                fund.IssuerId,
-                                TickerNormalizer.NormalizeDashListed(listing.Ticker)
-                            ),
-                            fund.Id,
-                            fund.SeriesName
+                    annualSeries[(listing.RegistrantCik, listing.SeriesId)]
+                        .Select(fund =>
+                            (
+                                new HolderSecurityKey(
+                                    fund.IssuerId,
+                                    TickerNormalizer.NormalizeDashListed(listing.Ticker)
+                                ),
+                                fund.Id,
+                                fund.SeriesName
+                            )
                         )
-                    )
                 )
             );
         }
