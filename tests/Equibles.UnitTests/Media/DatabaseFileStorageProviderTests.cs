@@ -44,7 +44,10 @@ public class DatabaseFileStorageProviderTests
     public async Task OpenRead_WithoutBackingBytes_ReturnsNull(bool hasContentRow)
     {
         var provider = new DatabaseFileStorageProvider();
-        var file = new File { FileContent = hasContentRow ? new FileContent { Bytes = null } : null };
+        var file = new File
+        {
+            FileContent = hasContentRow ? new FileContent { Bytes = null } : null,
+        };
 
         var stream = await provider.OpenRead(file);
 

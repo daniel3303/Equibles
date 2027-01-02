@@ -816,9 +816,10 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         var fileManager = Substitute.For<IFileManager>();
         fileManager
             .OpenRead(Arg.Any<MediaFile>())
-            .Returns(call =>
-                new MemoryStream(call.Arg<MediaFile>().FileContent.Bytes, writable: false)
-            );
+            .Returns(call => new MemoryStream(
+                call.Arg<MediaFile>().FileContent.Bytes,
+                writable: false
+            ));
         return new XbrlFactExtractionService(
             ScopeFactory(),
             new InlineXbrlParser(),

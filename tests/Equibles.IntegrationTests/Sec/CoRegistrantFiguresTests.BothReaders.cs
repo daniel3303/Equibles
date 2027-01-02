@@ -256,9 +256,10 @@ public partial class CoRegistrantFiguresTests
         files.GetContent(Arg.Any<File>()).Returns(call => Read(call.Arg<File>()));
         files
             .OpenRead(Arg.Any<File>())
-            .Returns<Task<Stream>>(async call =>
-                new MemoryStream(await Read(call.Arg<File>()), writable: false)
-            );
+            .Returns<Task<Stream>>(async call => new MemoryStream(
+                await Read(call.Arg<File>()),
+                writable: false
+            ));
         var scopes = Substitute.For<IServiceScopeFactory>();
         scopes
             .CreateScope()

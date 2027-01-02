@@ -1131,7 +1131,10 @@ public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
             files = Substitute.For<IFileManager>();
             files
                 .OpenRead(Arg.Any<File>())
-                .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
+                .Returns(call => new MemoryStream(
+                    call.Arg<File>().FileContent.Bytes,
+                    writable: false
+                ));
         }
         return new XbrlFactExtractionService(
             scopes,

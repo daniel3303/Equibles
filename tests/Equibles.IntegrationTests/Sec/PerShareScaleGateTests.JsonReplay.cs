@@ -158,9 +158,7 @@ public partial class PerShareScaleGateTests
         var compressed = GzipCompressor.Compress(
             System.Text.Encoding.UTF8.GetBytes(Json(2030, "60"))
         );
-        files
-            .OpenRead(Arg.Any<File>())
-            .Returns(_ => new MemoryStream(compressed, writable: false));
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream(compressed, writable: false));
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
 

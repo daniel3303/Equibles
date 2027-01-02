@@ -43,10 +43,7 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         {
             ContentLoaded = true;
             return Task.FromResult<Stream>(
-                new MemoryStream(
-                    GzipCompressor.Compress(uncompressedContent),
-                    writable: false
-                )
+                new MemoryStream(GzipCompressor.Compress(uncompressedContent), writable: false)
             );
         }
 
