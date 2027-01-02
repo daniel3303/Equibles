@@ -27,9 +27,13 @@ internal static class InsiderHoldingSuspicions
     /// </summary>
     /// <param name="holdings">The proven holdings that count, each with its newest report first.</param>
     /// <param name="institutional">The 13F filers' blocks already left out, in the same form.</param>
+    /// <param name="contested">
+    /// Balances that may continue one of another name (<see cref="InsiderHoldingBalance.MayContinue"/>).
+    /// </param>
     public static long Surplus(
         IReadOnlyList<List<InsiderHoldingBalance>> holdings,
         IReadOnlyList<List<InsiderHoldingBalance>> institutional,
+        IReadOnlyList<InsiderHoldingBalance> contested,
         InsiderHolderDirectory persons,
         IReadOnlySet<string> institutionCiks
     )
@@ -51,12 +55,30 @@ internal static class InsiderHoldingSuspicions
             .Concat(held.Take(counted).Where(holding => holding.MayBeOf(institutionCiks, persons)))
             .Select(holding => sets.Root(holding.Newest))
             .ToHashSet();
-        return held.Take(counted)
-            .GroupBy(holding => sets.Root(holding.Newest))
-            .Sum(set =>
-                set.Sum(holding => holding.Newest.Shares)
-                - (leftOut.Contains(set.Key) ? 0 : Certain(set))
-            );
+        var setOf = held.Take(counted)
+            .ToDictionary(holding => holding, holding => sets.Root(holding.Newest));
+        var lowest = Lowest(setOf);
+        foreach (var later in contested)
+        {
+            // Spent already where another balance took its place, so no closing is taken off twice.
+            var earlier = setOf.Keys.FirstOrDefault(holding => holding.Counts(later.MayContinue));
+            if (earlier == null)
+                continue;
+            // The later balance then stands where the earlier one stood, and not also beside the other
+            // shares of the holder it names: whichever reading leaves fewer shares is the lowest.
+            var continued = new Dictionary<Holding, InsiderHoldingBalance>(setOf);
+            continued.Remove(earlier);
+            if (setOf.Keys.FirstOrDefault(holding => holding.Reports(later)) is { } taking)
+                continued[taking] = setOf[earlier];
+            if (Lowest(continued) is var fewer && fewer < lowest)
+                (setOf, lowest) = (continued, fewer);
+        }
+        return held.Take(counted).Sum(holding => holding.Newest.Shares) - lowest;
+
+        long Lowest(Dictionary<Holding, InsiderHoldingBalance> sets) =>
+            sets.GroupBy(holding => holding.Value, holding => holding.Key)
+                .Where(set => !leftOut.Contains(set.Key))
+                .Sum(Certain);
 
         // The newest closing of a set is the one that counts, less what of it is itself in doubt.
         static long Certain(IGrouping<InsiderHoldingBalance, Holding> set)
@@ -185,6 +207,14 @@ internal static class InsiderHoldingSuspicions
             _reports.Any(report => report.IsJoint && report.Signers.Overlaps(institutions))
             && !(Newest.Holder != null && persons.IsPerson(Newest.Holder))
             && !InsiderHolderNames.IsPersonal(Newest.Vehicle);
+
+        /// <summary>Whether it counts at this closing of one of its reports.</summary>
+        public bool Counts(InsiderTransaction closing) => InsiderHoldings.Counts(_reports, closing);
+
+        /// <summary>Whether it is this balance, or what a later filing says of its vehicle.</summary>
+        public bool Reports(InsiderHoldingBalance balance) =>
+            _reports.Contains(balance)
+            || (Newest.Lane == balance.Lane && Newest.Filing > balance.Filing);
 
         public InsiderHoldingBalance Newest { get; }
         public InsiderHoldingLane Lane { get; }

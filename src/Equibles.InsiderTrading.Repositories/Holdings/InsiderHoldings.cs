@@ -131,10 +131,12 @@ public static class InsiderHoldings
                 persons
             );
 
+        var contested = balances.Where(balance => balance.MayContinue != null).ToList();
         var shares = holdings.Sum(holding => holding[0].Shares);
         var surplus = InsiderHoldingSuspicions.Surplus(
             holdings,
             blocks[true].SelectMany(Separate).ToList(),
+            contested,
             persons,
             institutionCiks
         );
@@ -143,8 +145,17 @@ public static class InsiderHoldings
             UndecidedOrders = ordered.Sum(filing =>
                 InsiderPositionBalances.UndecidedOrders(filing.Rows)
             ),
+            ContestedBalances = contested
+                .Select(balance => balance.MayContinue)
+                .Distinct()
+                .Count(closing => holdings.Exists(holding => Counts(holding, closing))),
         };
     }
+
+    /// <summary>Whether the holding counts at this closing, whoever reports it.</summary>
+    internal static bool Counts(List<InsiderHoldingBalance> holding, InsiderTransaction closing) =>
+        holding.Find(report => report.Closing == closing) is { } stated
+        && Agrees(stated.Shares, holding[0].Shares);
 
     private static IEnumerable<(string Cik, string Name)> Signers(InsiderHoldingsFiling filing) =>
         filing.ReportingOwners is { Count: > 0 } owners
@@ -236,17 +247,10 @@ public static class InsiderHoldings
                 InsiderPointerBalances.Resolve(
                     pointers[true],
                     row => BoundNotes(row, filing.Notes),
-                    HolderOf,
-                    (row, holder) =>
-                        rows.Exists(own =>
-                            IsDirect(own)
-                            && InsiderHolderNames.Words(own.SecurityTitle)
-                                == InsiderHolderNames.Words(row.SecurityTitle)
-                            && HolderOf(own) == holder
-                        )
+                    HolderOf
                 )
             );
-        foreach (var (balance, named, notedBy) in resolved)
+        foreach (var (balance, named, mayContinue) in resolved)
         {
             var closing = balance.Closing;
             var first = balance.FollowsForm
@@ -258,11 +262,10 @@ public static class InsiderHoldings
             var direct = IsDirect(closing);
             var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);
-            var noting = notedBy ?? closing;
-            var notes = BoundNotes(noting, filing.Notes);
+            var notes = BoundNotes(closing, filing.Notes);
             var pointsAtNotes = PointsAtNotes(closing);
             var noted = pointsAtNotes
-                ? InsiderNotedVehicle.Read(notes, noting.SharesOwnedAfter, aliases)
+                ? InsiderNotedVehicle.Read(notes, closing.SharesOwnedAfter, aliases)
                 : null;
             var vehicleName = noted?.Name ?? named;
             yield return new InsiderHoldingBalance
@@ -291,6 +294,7 @@ public static class InsiderHoldings
                 PointsAtNotes = pointsAtNotes,
                 HasUnnamedRow = pointsAtNotes && balance.Rows.Any(row => HolderOf(row) == null),
                 NotedVehicle = vehicleName,
+                MayContinue = mayContinue,
                 NotedHolders = noted?.Worded ?? new HashSet<string>(),
                 NotesNameOwner =
                     vehicleName != null && persons.Find(vehicleName).Contains(filing.OwnerCik),
@@ -299,7 +303,7 @@ public static class InsiderHoldings
                         ? reporter
                         : NamedHolder(vehicle, reporter, persons, institutions)
                             ?? NotedHolder(
-                                noting,
+                                closing,
                                 designation,
                                 vehicle,
                                 notes,

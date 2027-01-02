@@ -33,33 +33,48 @@ public class InsiderNotedVehicleTests
         count.Should().Be(new InsiderHoldingsCount(recorded.Shares, recorded.LowestShares));
     }
 
-    [Theory]
-    // A second fund's sales cite the first fund's note but run on from the second fund's balance.
-    [InlineData("LENZ Therapeutics", 1_742_969)]
-    // Two trusts of one size each receive a gift of no shares.
-    [InlineData("SiTime", 62_699)]
-    public void Resolve_RecordedPointerRows_BothReadersCloseAlike(string company, long indirect)
+    [Fact]
+    public void Resolve_NamedTrustsOfOneSizeReceiveNoShares_BothReadersKeepBoth()
     {
-        var filing = RecordedInsiderFilings.Of(company).Filings.Single().Build();
-        var rows = filing.Rows.Where(row => row.OwnershipNature == OwnershipNature.Indirect);
+        var filing = RecordedInsiderFilings.Of("SiTime").Filings.Single().Build();
 
         InsiderPositionBalances
-            .Resolve(rows)
+            .Resolve(filing.Rows)
             .Rows.Sum(row => row.SharesOwnedAfter)
             .Should()
-            .Be(indirect);
-        RecordedInsiderFilings
-            .Count([filing])
-            .Shares.Should()
-            .Be(
-                indirect
-                    + filing
-                        .Rows.Where(row => row.OwnershipNature == OwnershipNature.Direct)
-                        .OrderBy(row => row.TransactionDate)
-                        .ThenBy(row => row.TransactionOrder)
-                        .Last()
-                        .SharesOwnedAfter
-            );
+            .Be(345_544 + 62_699);
+        RecordedInsiderFilings.Count([filing]).Shares.Should().Be(345_544 + 62_699);
+    }
+
+    [Theory]
+    // Nine signers. Versant VII closes at 952,802; the sales that start there cite Versant VI, which
+    // also holds directly. Its possible repeat of those direct shares (900,807) is not doubted twice.
+    [InlineData(1, 3_969_968, 3_017_166)]
+    // With the filing before it, and not a word of the one after.
+    [InlineData(2, 3_969_968, 3_017_166)]
+    // The filing after it states every vehicle again, from its own day on.
+    [InlineData(3, 2_881_862, 2_881_862)]
+    public void Count_ARecordedFilingNamesAnotherFundMidway_BoundsBothReadings(
+        int known,
+        long shares,
+        long lowest
+    )
+    {
+        var filings = RecordedInsiderFilings.Of("LENZ Therapeutics").Filings;
+        var contested = filings[1].Build();
+
+        var count = RecordedInsiderFilings.Count(
+            known == 1 ? [contested] : filings.Take(known).Select(filing => filing.Build())
+        );
+
+        (count.Shares, count.LowestShares).Should().Be((shares, lowest));
+        count.ContestedBalances.Should().Be(known == 3 ? 0 : 1);
+        // The reader that leaves the notes aside stays as it is.
+        InsiderPositionBalances
+            .Resolve(contested.Rows)
+            .Rows.Sum(row => row.SharesOwnedAfter)
+            .Should()
+            .Be(3_017_166);
     }
 
     [Theory]
@@ -501,32 +516,80 @@ public class InsiderNotedVehicleTests
         count.Shares.Should().Be(2_123_273);
     }
 
+    public static TheoryData<long, decimal?, bool> Openings =>
+        new()
+        {
+            { 1_500, 1_500m, true },
+            // Not read from a document yet, or filed with a fraction: the stored balances still meet.
+            { 1_500, null, true },
+            { 1_500, 1_500.6m, true },
+            // Within the share every reader allows for rounding, then beyond it.
+            { 1_501, 1_501m, true },
+            { 1_502, 1_502m, false },
+        };
+
     [Theory]
-    // Amounts that meet do not make two named trusts one.
-    [InlineData(false, 2_700)]
-    // Nor do direct shares under that note: the trade must also start from the first one's balance.
-    [InlineData(true, 2_700 + 5_000)]
-    public void Count_TwoNamedTrustsMeetByAmount_StayTwoBalances(bool heldDirectly, long shares)
+    [MemberData(nameof(Openings))]
+    public void Count_OneNamedTrustStartsWhereAnotherClosed_CountsBothAndDoubtsTheEarlier(
+        long opening,
+        decimal? filed,
+        bool isContested
+    )
     {
-        var notes = new Dictionary<string, string>
+        // Birch also holds directly, which does not say that it holds nothing else.
+        var direct = Row(OwnershipNature.Direct, null, 5_000);
+        direct.OwnershipNatureFootnoteIds = ["F2"];
+        var earlier = Held(1_500, "F1").Sold(100);
+        earlier.FiledSharesAfter = filed;
+        var later = Held(opening - 300, "F2").Sold(300);
+
+        var count = Count(Filing("2026-05-01", NamedTrusts, direct, earlier, later));
+
+        count.Shares.Should().Be(5_000 + 1_500 + opening - 300, "a name is never overruled");
+        (count.Shares - count.LowestShares).Should().Be(isContested ? 1_500 : 0);
+        count.ContestedBalances.Should().Be(isContested ? 1 : 0);
+    }
+
+    [Fact]
+    public void Count_NamedTrustsStartWhereOneClosed_DoubtsItsSharesOnce()
+    {
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                NamedTrusts,
+                Held(1_500, "F1").Sold(100),
+                Held(1_400, "F2").Sold(100),
+                Held(1_300, "F3").Sold(200)
+            )
+        );
+
+        (count.Shares, count.LowestShares).Should().Be((4_200, 2_700));
+        count.ContestedBalances.Should().Be(1);
+    }
+
+    [Fact]
+    public void Count_ATrustCouldStartFromEitherOfTwo_DoubtsNeither()
+    {
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                NamedTrusts,
+                Held(1_500, "F1").Sold(100),
+                Held(1_500, "F3").Sold(200),
+                Held(1_200, "F2").Sold(300)
+            )
+        );
+
+        (count.Shares, count.LowestShares).Should().Be((4_200, 4_200));
+    }
+
+    private static Dictionary<string, string> NamedTrusts =>
+        new()
         {
             ["F1"] = "The shares are held by the Alder Family Trust.",
             ["F2"] = "The shares are held by the Birch Family Trust.",
+            ["F3"] = "The shares are held by the Cedar Family Trust.",
         };
-        var rows = new List<InsiderTransaction>
-        {
-            Held(1_500, "F1").Sold(100),
-            Held(1_200, "F2").Sold(heldDirectly ? 400 : 300),
-        };
-        if (heldDirectly)
-        {
-            var direct = Row(OwnershipNature.Direct, null, 5_000);
-            direct.OwnershipNatureFootnoteIds = ["F2"];
-            rows.Add(direct);
-        }
-
-        Count(Filing("2026-05-01", notes, [.. rows])).Shares.Should().Be(shares);
-    }
 
     [Fact]
     public void Count_TheExactAmountsWereNeverRead_BothReadersGoByDay()

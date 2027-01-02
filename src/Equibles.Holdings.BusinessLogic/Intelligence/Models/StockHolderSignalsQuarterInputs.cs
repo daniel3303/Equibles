@@ -31,6 +31,12 @@ public sealed record StockHolderSignalsQuarterInputs
     /// </summary>
     public int UndecidedInsiderOrders { get; init; }
 
+    /// <summary>
+    /// Insider balances that another named vehicle of their filing starts from, kept in the count with
+    /// the shares in doubt. For our own log, never shown.
+    /// </summary>
+    public int ContestedInsiderBalances { get; init; }
+
     public IReadOnlyDictionary<
         HolderSecurityKey,
         Schedule13DGCounts

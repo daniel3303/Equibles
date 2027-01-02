@@ -14,6 +14,13 @@ public sealed record InsiderHoldingsCount(long Shares, long LowestShares)
     /// </summary>
     public int UndecidedOrders { get; init; }
 
+    /// <summary>
+    /// Counted balances that another named vehicle of the same filing starts from, so one of the two
+    /// names may be wrong: a reader that leaves the notes aside counts them once. For our own count,
+    /// never shown.
+    /// </summary>
+    public int ContestedBalances { get; init; }
+
     // A float this much larger under one reading than under the other is two different figures.
     private const decimal MaximumFloatSpread = 0.05m;
 

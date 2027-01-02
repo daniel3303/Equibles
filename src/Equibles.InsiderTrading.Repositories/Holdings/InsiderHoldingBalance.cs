@@ -49,6 +49,12 @@ internal sealed class InsiderHoldingBalance
     /// </summary>
     public string NotedVehicle { get; init; }
 
+    /// <summary>
+    /// The closing of another named vehicle in the same filing that this balance starts from, so that
+    /// one of the two may be misnamed and the earlier balance gone. A doubt only; else null.
+    /// </summary>
+    public InsiderTransaction MayContinue { get; init; }
+
     /// <summary>A footnote-only row it ran through names nobody exactly, whatever the others name.</summary>
     public bool HasUnnamedRow { get; init; }
 
