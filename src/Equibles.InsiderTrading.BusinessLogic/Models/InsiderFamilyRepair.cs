@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Equibles.Core.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
@@ -140,10 +141,11 @@ public sealed class InsiderFamilyRepair
 
     /// <summary>
     /// A fingerprint of every row of these filings before and after, with whether it counts and whose
-    /// shares of which class it counts, of who signed them, of the same trades in the owner's other
-    /// filings, and of the totals. The writing pass does what a dry run showed only when all of it is
-    /// the same: an unchanged list of rows to add can still count differently once another filing
-    /// reports one of them, and the same numbers can belong to another holder.
+    /// shares of which class it counts, of who signed them, of the notes that name their holders, of the
+    /// same trades in the owner's other filings, and of the totals. The writing pass does what a dry
+    /// run showed only when all of it is the same: an unchanged list of rows to add can still count
+    /// differently once another filing reports one of them, and the same numbers can belong to
+    /// another holder.
     /// </summary>
     public string Digest { get; init; }
 
@@ -188,6 +190,22 @@ public sealed class InsiderFamilyRepair
             )
             .Order(StringComparer.Ordinal);
 
+    // The holding notes each filing would store, by id. One that no row cites can still define the short
+    // name a cited one uses, and so decide which holder that names. Other notes are not among them.
+    private static IEnumerable<string> HoldingNotes(InsiderFamilyChange change) =>
+        change
+            .Members.Where(member => member.Root != null)
+            .SelectMany(member =>
+                InsiderFilingParser
+                    .ParseHoldingNotes(member.Root)
+                    .Select(note =>
+                        JsonSerializer.Serialize(
+                            new[] { member.AccessionNumber, note.Key, note.Value }
+                        )
+                    )
+            )
+            .Order(StringComparer.Ordinal);
+
     private static string DigestOf(InsiderFamilyChange change, IEnumerable<string> totals)
     {
         var counterparts = change.Counterparts.Select(InsiderStoredRow.Of).ToList();
@@ -199,6 +217,7 @@ public sealed class InsiderFamilyRepair
             .Concat(Holdings(RowsAfter(change)).Select(row => ">holding " + row))
             .Concat(Holdings(counterparts).Select(row => "=holding " + row))
             .Concat(Signers(change).Select(signer => "signed " + signer))
+            .Concat(HoldingNotes(change).Select(note => "noted " + note))
             .Concat(FiledAmounts(change.Before).Select(row => "<amounts " + row))
             .Concat(FiledAmounts(RowsAfter(change)).Select(row => ">amounts " + row))
             .Concat(totals);
