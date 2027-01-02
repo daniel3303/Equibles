@@ -64,6 +64,7 @@ public class ParadeDbFixture : IAsyncLifetime
     // Columns a pinned schema predates but the current code filters on in SQL, which an ignored
     // mapping cannot serve.
     protected virtual string PostMigrationSql => null;
+    protected virtual IReadOnlyList<Migration> PostMigrationAdditions => [];
 
     private Respawner _respawner;
 
@@ -84,6 +85,16 @@ public class ParadeDbFixture : IAsyncLifetime
             await ctx.GetService<IMigrator>().MigrateAsync(MigrationTarget);
             if (PostMigrationSql != null)
                 await ctx.Database.ExecuteSqlRawAsync(PostMigrationSql);
+            // Use the additive operations without advancing the pinned migration history.
+            foreach (var addition in PostMigrationAdditions)
+            {
+                addition.ActiveProvider = ctx.Database.ProviderName;
+                foreach (
+                    var command in ctx.GetService<IMigrationsSqlGenerator>()
+                        .Generate(addition.UpOperations, ctx.Model)
+                )
+                    await ctx.Database.ExecuteSqlRawAsync(command.CommandText);
+            }
         }
 
         // Respawn snapshots user tables once and replays TRUNCATE on every reset — far faster

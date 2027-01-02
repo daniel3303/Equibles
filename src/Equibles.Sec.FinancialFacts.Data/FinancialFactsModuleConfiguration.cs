@@ -99,6 +99,35 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(read => read.DocumentId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.Entity<FilingPresentationCheck>(b =>
+        {
+            b.Property(check => check.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(check => check.Reason).HasConversion<string>().HasMaxLength(20);
+            b.HasOne(check => check.Document)
+                .WithOne()
+                .HasForeignKey<FilingPresentationCheck>(check => check.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<FactPresentationConflict>(b =>
+        {
+            b.Property(conflict => conflict.Kind).HasConversion<string>().HasMaxLength(32);
+            b.Property(conflict => conflict.Status).HasConversion<string>().HasMaxLength(16);
+            b.Property(conflict => conflict.Reason).HasConversion<string>().HasMaxLength(32);
+            b.HasOne(conflict => conflict.Document)
+                .WithMany()
+                .HasForeignKey(conflict => conflict.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasOne(conflict => conflict.Issuer)
+                .WithMany()
+                .HasForeignKey(conflict => conflict.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(conflict => conflict.Concept)
+                .WithMany()
+                .HasForeignKey(conflict => conflict.FinancialConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         builder.Entity<PrintedMoneyScaleCheck>(b =>
         {
             b.Property(check => check.Verdict).HasConversion<string>().HasMaxLength(16);

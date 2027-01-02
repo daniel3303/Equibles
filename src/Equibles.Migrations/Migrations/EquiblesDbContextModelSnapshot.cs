@@ -11116,6 +11116,160 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EsefTaxonomyRead");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FactPresentationConflict", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Axis")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ContextId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("DetectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DimensionsKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Evidence")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("FiledMember")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<decimal>("FiledValue")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("FinancialConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PresentedLabel")
+                        .HasColumnType("text");
+
+                    b.Property<string>("PresentedMember")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("XbrlContentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId");
+
+                    b.HasIndex("FinancialConceptId");
+
+                    b.HasIndex("EquityIssuerId", "Axis");
+
+                    b.HasIndex(new[] { "EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey", "Axis" }, "IX_FactPresentationConflict_FactKeyAxis")
+                        .IsUnique();
+
+                    b.ToTable("FactPresentationConflict");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FilingPresentationCheck", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AttemptRuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("AttemptXbrlContentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DirectConflicts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("FactsJudged")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("JudgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("LabelsMatched")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PropagatedWithheld")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SuspectedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Verdict")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("XbrlContentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("DocumentId");
+
+                    b.ToTable("FilingPresentationCheck");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", b =>
                 {
                     b.Property<Guid>("Id")
@@ -13649,6 +13803,44 @@ namespace Equibles.Migrations.Migrations
                     b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
                         .WithMany()
                         .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FactPresentationConflict", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "Concept")
+                        .WithMany()
+                        .HasForeignKey("FinancialConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Concept");
+
+                    b.Navigation("Document");
+
+                    b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FilingPresentationCheck", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithOne()
+                        .HasForeignKey("Equibles.Sec.FinancialFacts.Data.Models.FilingPresentationCheck", "DocumentId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

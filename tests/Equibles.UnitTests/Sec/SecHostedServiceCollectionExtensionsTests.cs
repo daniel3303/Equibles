@@ -2,6 +2,8 @@ using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Media.BusinessLogic;
+using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
@@ -16,6 +18,33 @@ namespace Equibles.UnitTests.Sec;
 
 public class SecHostedServiceCollectionExtensionsTests
 {
+    [Fact]
+    public void AddSecWorker_BindsAndRegistersFilingPresentationReplay()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string> { ["FilingPresentationReplay:BatchSize"] = "2" }
+                )
+                .Build()
+        );
+
+        services.AddSecWorker();
+
+        services
+            .Should()
+            .ContainSingle(descriptor =>
+                descriptor.ServiceType == typeof(IHostedService)
+                && descriptor.ImplementationType == typeof(FilingPresentationReplayWorker)
+            );
+        using var provider = services.BuildServiceProvider();
+        provider
+            .GetRequiredService<IOptions<FilingPresentationReplayOptions>>()
+            .Value.BatchSize.Should()
+            .Be(2);
+    }
+
     [Fact]
     public void AddSecWorker_SuppliesTheStoringTickerDirectorySink()
     {

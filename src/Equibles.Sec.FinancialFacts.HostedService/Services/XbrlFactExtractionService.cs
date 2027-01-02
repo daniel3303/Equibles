@@ -555,6 +555,7 @@ public class XbrlFactExtractionService
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
+        InlinePresentationReading presentation = null;
         var isPeriodic = DomesticPeriodicForms.Contains(document.DocumentType);
         RegistrantClaim registrant = null;
         List<UnreadableXbrlFigure> unreadable = [];
@@ -599,11 +600,13 @@ public class XbrlFactExtractionService
             {
                 var result = EsefInlineXbrlParser.ParseEnvelope(envelope);
                 (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
+                presentation = result.Presentation;
             }
             else
             {
                 var result = _inlineParser.ParseEnvelope(envelope);
                 (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
+                presentation = result.Presentation;
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 if (archived == null)
@@ -687,8 +690,31 @@ public class XbrlFactExtractionService
             .. SelectPersistable(parsed, document, periodicFill, isCoRegistrant),
             .. coverCounts,
         ]);
+        async Task<bool> WritePresentation(
+            IReadOnlyCollection<FinancialFact> filed,
+            IReadOnlyDictionary<(FactTaxonomy, string), Guid> concepts,
+            bool captureAlreadyLocked = false
+        )
+        {
+            if (archived != null || presentation == null || document.XbrlContentId == null)
+                return true;
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var time = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+            return await new FilingPresentationWriter(db, time).Write(
+                document,
+                presentation,
+                filed,
+                concepts,
+                cancellationToken,
+                captureAlreadyLocked: captureAlreadyLocked
+            );
+        }
+
         if (persistable.Count == 0 && (!esef || unreadable.Count == 0))
         {
+            if (!await WritePresentation([], null))
+                return 0;
             if (isCoRegistrant)
                 await using (await _refusalGate.Hold(document.EquityIssuerId, cancellationToken))
                     await _coRegistrants.RemoveOthers(document, [], cancellationToken);
@@ -742,7 +768,10 @@ public class XbrlFactExtractionService
             await WithdrawUnreadable(document, unreadable, parsed, cancellationToken);
         }
         if (persistable.Count == 0)
+        {
+            await WritePresentation([], null, captureAlreadyLocked: reportLock != null);
             return 0;
+        }
         var conceptIds = await ResolveConcepts(persistable, cancellationToken);
         var facts = new List<FinancialFact>();
         var consolidatedFills = new List<FinancialFact>();
@@ -815,6 +844,8 @@ public class XbrlFactExtractionService
                 facts.Concat(consolidatedFills).ToList(),
                 cancellationToken
             );
+        if (!await WritePresentation(facts, conceptIds, captureAlreadyLocked: reportLock != null))
+            return 0;
         await BatchPersister.Persist(
             facts,
             _insertBatchSize,

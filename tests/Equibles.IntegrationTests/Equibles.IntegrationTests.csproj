@@ -11,6 +11,11 @@
       Link="TestAssets/ReportedStatements/combined/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <Content
+      Include="../Equibles.UnitTests/Sec/Fixtures/zts-0001555280-26-000011-species.xhtml"
+      Link="Sec/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <None Update="Mcp/Fixtures/RevenueBreakdown/*" CopyToOutputDirectory="PreserveNewest" />
     <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-zero-position-submission.txt"

@@ -1,12 +1,26 @@
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Extensions;
 
 public static class ServiceCollectionExtensions
 {
+    public static IServiceCollection AddFilingPresentationReplay(this IServiceCollection services)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<InlineXbrlParser>();
+        services.AddScoped<FilingPresentationReplay>();
+        services
+            .AddOptions<FilingPresentationReplayOptions>()
+            .BindConfiguration(FilingPresentationReplayOptions.SectionName);
+        services.AddHostedService<FilingPresentationReplayWorker>();
+        return services;
+    }
+
     public static IServiceCollection AddSecFinancialFactsWorker(this IServiceCollection services)
     {
         services.AutoWireServicesFrom<FinancialFactsImportService>();
