@@ -109,19 +109,23 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
         capture.Rows.Select(row => row.Name).Should().Equal("Acme Institutional", stale.Name);
         capture.Rows.Select(row => row.FiledName).Should().Equal(sameIdentity.Name, stale.Name);
         capture.Rows[0].PercentOfTotal.Should().Be(20);
-        result.Should().Contain("of Acme Incorporated (ACME)")
+        result
+            .Should()
+            .Contain("of Acme Incorporated (ACME)")
             .And.Contain("| 2 | Acme Institutional | 0000123456 | Common | 200 | 0.0 | 20.00% |")
             .And.Contain("| 3 | CHANGED ADVISER LLC | 654321 |")
             .And.Contain("| /institutions/acme-inc |");
-        await source.Received(1).Resolve(
-            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 3
-                && items.Contains(company)
-                && items.Contains(holder)
-                && items.Contains(changed)
-            ),
-            Arg.Any<CancellationToken>()
-        );
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 3
+                    && items.Contains(company)
+                    && items.Contains(holder)
+                    && items.Contains(changed)
+                ),
+                Arg.Any<CancellationToken>()
+            );
         source.ReceivedCalls().Should().ContainSingle();
     }
 

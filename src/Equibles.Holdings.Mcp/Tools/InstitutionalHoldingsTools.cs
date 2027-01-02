@@ -1795,8 +1795,7 @@ public class InstitutionalHoldingsTools
         var holdingNames = await ResolveHoldingNames(
             rows.Select(row => new HolderSecurityKey(row.CommonStockId, row.ListedTicker))
         );
-        var companies = rows
-            .Select(row =>
+        var companies = rows.Select(row =>
                 (
                     Row: row,
                     Resolved: holdingNames[
@@ -1834,10 +1833,7 @@ public class InstitutionalHoldingsTools
                         is { IsFund: false, Name: not null }
                 )
                 .Select(row =>
-                    CompanyNameOf(
-                        row.CommonStockId,
-                        holdingNames[ActivityNameKey(row)].Name
-                    )
+                    CompanyNameOf(row.CommonStockId, holdingNames[ActivityNameKey(row)].Name)
                 )
                 .Append(request)
         );
@@ -2439,7 +2435,8 @@ public class InstitutionalHoldingsTools
                     : HolderNameOf(null, "Unknown");
             var names = await McpDisplayNames.Resolve(
                 _displayNameSource,
-                topBuyers.Select(m => HolderRequest(m.Id))
+                topBuyers
+                    .Select(m => HolderRequest(m.Id))
                     .Concat(topSellers.Select(m => HolderRequest(m.Id)))
                     .Concat(CompanyHeadingRequest(stock, ticker))
             );
@@ -2475,9 +2472,7 @@ public class InstitutionalHoldingsTools
             {
                 var name = HolderName(id);
                 var cell =
-                    name == HolderRequest(id).FiledName
-                        ? name
-                        : MarkdownTable.EscapeCell(name);
+                    name == HolderRequest(id).FiledName ? name : MarkdownTable.EscapeCell(name);
                 return Remark(id, buyer) is { } remark ? $"{cell} ({remark})" : cell;
             }
             var buyerRows = topBuyers
@@ -3107,12 +3102,13 @@ public class InstitutionalHoldingsTools
         );
         return labels.ToDictionary(
             pair => pair.Key,
-            pair => pair.Key.EquityListingId == null
-                ? pair.Value with
-                {
-                    Name = names.Name(CompanyNameOf(pair.Key.EquityIssuerId, pair.Value.Name)),
-                }
-                : pair.Value
+            pair =>
+                pair.Key.EquityListingId == null
+                    ? pair.Value with
+                    {
+                        Name = names.Name(CompanyNameOf(pair.Key.EquityIssuerId, pair.Value.Name)),
+                    }
+                    : pair.Value
         );
     }
 
@@ -3368,9 +3364,7 @@ public class InstitutionalHoldingsTools
                         ? (
                             row.Ticker,
                             MarkdownTable.EscapeCell(
-                                names.Name(
-                                    CompanyNameOf(row.Security.EquityIssuerId, row.Name)
-                                )
+                                names.Name(CompanyNameOf(row.Security.EquityIssuerId, row.Name))
                             )
                         )
                         : RankedCells(labels, row.Security);
@@ -4096,7 +4090,9 @@ public class InstitutionalHoldingsTools
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Portfolio summary — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine(
+            $"Portfolio summary — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}"
+        );
         if (previousDate.HasValue)
             result.AppendLine(PriorQuarterSubtitle(previousDate.Value));
         if (notes != null)
@@ -4307,7 +4303,9 @@ public class InstitutionalHoldingsTools
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Sector allocation — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine(
+            $"Sector allocation — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}"
+        );
         var holderPage = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
         if (!string.IsNullOrEmpty(holderPage))
             result.AppendLine($"Page: {holderPage}");
@@ -4568,7 +4566,9 @@ public class InstitutionalHoldingsTools
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Quarterly activity — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}");
+        result.AppendLine(
+            $"Quarterly activity — **{holderName ?? holder.Name}** as of {FormatDate(targetDate)}"
+        );
         var holderPage = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
         if (!string.IsNullOrEmpty(holderPage))
             result.AppendLine($"Page: {holderPage}");

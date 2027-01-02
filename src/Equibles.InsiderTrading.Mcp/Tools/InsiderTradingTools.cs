@@ -813,11 +813,13 @@ public class InsiderTradingTools
             .ToDictionaryAsync(owner => owner.OwnerCik, owner => owner.Name);
         return notices.ToDictionary(
             notice => notice.Filing.Id,
-            notice => (DisplayNameRequest)new DisplayNameRequest.InsiderOwner(
-                notice.Cik,
-                ownerNames.GetValueOrDefault(notice.Cik),
-                notice.Filing.SellerName
-            )
+            notice =>
+                (DisplayNameRequest)
+                    new DisplayNameRequest.InsiderOwner(
+                        notice.Cik,
+                        ownerNames.GetValueOrDefault(notice.Cik),
+                        notice.Filing.SellerName
+                    )
         );
     }
 
@@ -977,7 +979,8 @@ public class InsiderTradingTools
                             var issuerName = names.Name(CompanyNameOf(issuer));
                             if (issuerName != issuer.Name)
                                 issuerName = MarkdownTable.EscapeCell(issuerName);
-                            company = $"{issuerName} ({UsEquityDirectory.MainLine(issuer)?.Ticker})";
+                            company =
+                                $"{issuerName} ({UsEquityDirectory.MainLine(issuer)?.Ticker})";
                         }
                         var location = string.Join(
                             ", ",

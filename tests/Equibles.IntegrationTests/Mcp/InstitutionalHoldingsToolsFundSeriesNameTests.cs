@@ -141,26 +141,28 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
         var equity = capture.Rows.Single(row => row.ListedTicker == "ACME");
         equity.CompanyName.Should().Be("Acme Inc.");
         equity.FiledIssuerName.Should().Be(company.Name);
-        result.Should().Contain("Portfolio of First Manager")
+        result
+            .Should()
+            .Contain("Portfolio of First Manager")
             .And.Contain("| AAAF | Alpha Growth Fund |")
             .And.Contain("| ACME | Acme Inc. |");
-        await source.Received(1).Resolve(
-            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 2 && items.Contains(issuerRequest) && items.Contains(holderRequest)
-            ),
-            Arg.Any<CancellationToken>()
-        );
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 2
+                    && items.Contains(issuerRequest)
+                    && items.Contains(holderRequest)
+                ),
+                Arg.Any<CancellationToken>()
+            );
         source.ReceivedCalls().Should().ContainSingle();
     }
 
     [Fact]
     public async Task GetInstitutionPortfolio_ProvedFundNameEqualToIssuer_IsNotADisplayName()
     {
-        var fund = EquityIssuerSeed.Create(
-            Ticker: "SOLO",
-            Name: "Solo Trust",
-            Cik: "0000000501"
-        );
+        var fund = EquityIssuerSeed.Create(Ticker: "SOLO", Name: "Solo Trust", Cik: "0000000501");
         var holder = new InstitutionalHolder { Cik = "601", Name = "FIRST MANAGER" };
         DbContext.AddRange(fund, holder);
         DbContext.AddRange(
@@ -188,9 +190,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             );
 
         var portfolio = await Sut(displayNameSource: source).GetInstitutionPortfolio(holder.Cik);
-        var activity = await Sut(displayNameSource: source).GetInstitutionQuarterlyActivity(
-            holder.Cik
-        );
+        var activity = await Sut(displayNameSource: source)
+            .GetInstitutionQuarterlyActivity(holder.Cik);
 
         portfolio.Should().Contain("| SOLO | Solo Trust |").And.NotContain("Renamed Trust");
         activity.Should().Contain("| SOLO | Solo Trust |").And.NotContain("Renamed Trust");

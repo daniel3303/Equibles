@@ -64,10 +64,12 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
                 new Dictionary<DisplayNameRequest, string>
                 {
                     [nvidia] = "Nvidia Corporation",
-                    [new DisplayNameRequest.Company(
-                        spy.Security.EquityIssuerId,
-                        "SPDR S&P 500 ETF Trust"
-                    )] = "Trust Name",
+                    [
+                        new DisplayNameRequest.Company(
+                            spy.Security.EquityIssuerId,
+                            "SPDR S&P 500 ETF Trust"
+                        )
+                    ] = "Trust Name",
                 }
             );
         var productNames = Substitute.For<IListedProductNameSource>();
@@ -81,17 +83,21 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
         var sut = NewSut(read, companyNames, productNames);
         var rows = Rows(await sut.GetMostHeldStocks(maxResults: 3));
 
-        rows.Select(row => (row[1], row[2], row[3])).Should().Equal(
-            ("NVDA", "Nvidia Corporation", "12"),
-            ("GOOGL", "Alphabet Inc.", "10"),
-            ("SPY", "S&P 500 Exchange-Traded Fund", "9")
-        );
-        await companyNames.Received(1).Resolve(
-            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 2 && items.Contains(nvidia) && items.Contains(alphabet)
-            ),
-            Arg.Any<CancellationToken>()
-        );
+        rows.Select(row => (row[1], row[2], row[3]))
+            .Should()
+            .Equal(
+                ("NVDA", "Nvidia Corporation", "12"),
+                ("GOOGL", "Alphabet Inc.", "10"),
+                ("SPY", "S&P 500 Exchange-Traded Fund", "9")
+            );
+        await companyNames
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 2 && items.Contains(nvidia) && items.Contains(alphabet)
+                ),
+                Arg.Any<CancellationToken>()
+            );
         companyNames.ReceivedCalls().Should().ContainSingle();
     }
 

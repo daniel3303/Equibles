@@ -102,13 +102,7 @@ public class HolderSignalsTools
                 return retired.Lead(
                     view.Unavailable != null
                         ? $"{label}: {view.Unavailable}"
-                        : RenderSignals(
-                            label,
-                            view,
-                            peersShown,
-                            _institutionLinkBuilder,
-                            names
-                        )
+                        : RenderSignals(label, view, peersShown, _institutionLinkBuilder, names)
                 );
             },
             "GetOwnershipSignals",

@@ -178,12 +178,14 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
         row.Insider.Should().Be("Avery Arden");
         row.FiledInsiderName.Should().Be(newest.Name);
         result.Should().Contain("Acme Systems (ACME)").And.Contain("| Avery Arden |");
-        await source.Received(1).Resolve(
-            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 2 && items.Contains(company) && items.Contains(owner)
-            ),
-            Arg.Any<CancellationToken>()
-        );
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 2 && items.Contains(company) && items.Contains(owner)
+                ),
+                Arg.Any<CancellationToken>()
+            );
         source.ReceivedCalls().Should().ContainSingle();
 
         var searched = await Sut(DbContext, source)

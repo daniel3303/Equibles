@@ -464,7 +464,9 @@ public class StockOwnershipTools
                 : $"No {StockHolderSourceFilter.Label(source)} rows for {ListingLabel(stock, read.ListedTicker)}.";
 
         var (label, names) = await ResolveNames(stock, read.ListedTicker, page.Select(NameRequest));
-        var withPage = page.Any(row => !string.IsNullOrEmpty(RowPage(row, _institutionLinkBuilder)));
+        var withPage = page.Any(row =>
+            !string.IsNullOrEmpty(RowPage(row, _institutionLinkBuilder))
+        );
         var result = Start(
             read,
             label,
@@ -594,9 +596,9 @@ public class StockOwnershipTools
                 group.StoredHolderCik,
                 group.StoredHolderName
             )
-            : group.Members is [var only] && only.Cik == group.UltimateCik && only.Name == group.Name
-                ? NameRequest(only)
-                : null;
+        : group.Members is [var only] && only.Cik == group.UltimateCik && only.Name == group.Name
+            ? NameRequest(only)
+        : null;
 
     private async Task<(string Label, McpDisplayNames Names)> ResolveNames(
         EquityIssuer stock,

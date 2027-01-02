@@ -12,10 +12,7 @@ public class McpDisplayNamesTests
         var request = new DisplayNameRequest.Company(Guid.NewGuid(), "ACME INC");
 
         var withoutSource = await McpDisplayNames.Resolve(null, [request]);
-        var withoutPage = await McpDisplayNames.Resolve(
-            Substitute.For<IDisplayNameSource>(),
-            null
-        );
+        var withoutPage = await McpDisplayNames.Resolve(Substitute.For<IDisplayNameSource>(), null);
 
         withoutSource.Name(request).Should().Be("ACME INC");
         withoutPage.Name(request).Should().Be("ACME INC");

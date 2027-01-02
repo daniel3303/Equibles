@@ -73,21 +73,25 @@ public class InsiderTradingToolsGetForm144ProposedSalesTests : ParadeDbMcpTestBa
 
         var result = await Sut(source).GetForm144ProposedSales("ACME", maxResults: 3);
 
-        result.Should().Contain("Recent proposed sales (Form 144) for Acme (ACME)")
+        result
+            .Should()
+            .Contain("Recent proposed sales (Form 144) for Acme (ACME)")
             .And.Contain("| Avery Arden (filed as ARDEN A) | Director | 10 | $500 |")
             .And.Contain("| ARDEN FAMILY TRUST |")
             .And.Contain("| UNIDENTIFIED SELLER |")
             .And.Contain("| FILED REMARK |")
             .And.NotContain("OLDER SELLER");
-        await source.Received(1).Resolve(
-            Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 3
-                && items.Contains(company)
-                && items.Contains(person)
-                && items.Contains(trust)
-            ),
-            Arg.Any<CancellationToken>()
-        );
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 3
+                    && items.Contains(company)
+                    && items.Contains(person)
+                    && items.Contains(trust)
+                ),
+                Arg.Any<CancellationToken>()
+            );
         source.ReceivedCalls().Should().ContainSingle();
 
         Form144Filing Notice(int day, string cik, string seller, string accession) =>
