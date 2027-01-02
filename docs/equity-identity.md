@@ -109,7 +109,11 @@
 - Backfill a split only when its exact recorded U.S. symbol or alias identifies one listing and no second retained event claims that listing/date.
 - Historical dividends have no recorded listing or currency; leave both absent until source-backed capture supplies a separate attributed observation.
 - Exact native actions are unique per listing/date; unattributed source rows retain their original uniqueness without blocking another venue.
-- A payment the listing's traded closes contradict is kept in `CashDividendRefusal`, never in `CashDividend`; `CashDividendPriceReview` judges both again as prices and splits change.
+- A price check keeps the source statement and prior close in `CashDividendRefusal` when it refuses a payment. `CashDividendPriceReview` rechecks stored payments and refusals as prices and splits change.
+- A host can pass `CashDividendPriceReviewHooks` to `RefuseStored` and `RestoreAllowed`. Each attempt acquires the optional listing lease before opening its transaction and releases it after the transaction ends. A supplied lease callback can return null to skip the attempt.
+  - `AllowRefusal` can keep a stored payment after the price check, while the review holds the issuer and payment locks.
+  - `RestoreAdmission` chooses a `CashDividendAdmission` for the locked listing and each relevant source. Withheld statements remain as refusal evidence and cannot restore a payment through second-source corroboration.
+  - `BeforeRefusalCommit` receives the payments being removed with their adjustment stamps. Stage deletion evidence or durable price reconciliation work using the review's scoped database context. Any exception rolls back the listing's removals, refusals and staged writes together.
 - Recorded listing attribution is immutable, and reverse directory changes cannot invalidate an action's ownership or dividend denomination.
 - Action validation locks its listing/security while checking ownership; native reads select an exact listing and never include sibling or unattributed events.
 - Capture and reconciliation consumers must complete their native transition before foreign price writes are enabled.
