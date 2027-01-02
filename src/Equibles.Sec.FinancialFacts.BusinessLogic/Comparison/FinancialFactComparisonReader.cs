@@ -635,13 +635,71 @@ public class FinancialFactComparisonReader
                 && left.Form == right.Form;
 
             var proofs = new Dictionary<Guid, BankSumProof>();
+            var readings = new Dictionary<Guid, BankTopLineFacts.ProofReading>();
+            BankRevenueAfterProvision AfterProvisionOf(Guid id) =>
+                readings.GetValueOrDefault(id)?.AfterProvisionRevenue
+                ?? BankRevenueAfterProvision.None;
+            // A tag after the loan loss provision leaves the period to its two lines. The series can keep them out beside a
+            // year on another basis, which one period alone does not show. Every version of the lines is asked, since a
+            // later report stamps the period with its own year.
+            FinancialFact SumAlone(Guid id)
+            {
+                var own = facts.FindAll(f => f.EquityIssuerId == id);
+                var tags = own.FindAll(f => conceptPriority.ContainsKey(f.FinancialConceptId));
+                List<FinancialFact> Lines(IEnumerable<FinancialFact> from, HashSet<Guid> ids) =>
+                    [.. from.Where(f => ids.Contains(f.FinancialConceptId))];
+                var bank = new BankTopLineFacts.Components(
+                    Lines(bankLines[id], bankComponentIds.NetInterestIncome),
+                    Lines(bankLines[id], bankComponentIds.NoninterestIncome),
+                    []
+                ).With(readings[id]);
+                var candidates = bank.Judge(conceptsById, tags);
+                if (!tags.Exists(candidates.IsAfterProvision))
+                    return null;
+                var (sums, priority) = BankTopLine.Fold(
+                    [],
+                    Lines(own, bankComponentIds.NetInterestIncome),
+                    Lines(own, bankComponentIds.NoninterestIncome),
+                    conceptPriority
+                );
+                var sum = FinancialFactSeriesShaper.PickBestFact(
+                    sums,
+                    priority,
+                    units: unitsByIssuer.GetValueOrDefault(id)
+                );
+                if (sum == null)
+                    return null;
+                // Only the tag of these very dates leaves a place for the sum.
+                var samePeriod = tags.FindAll(SameSpan);
+                if (!samePeriod.Exists(candidates.IsAfterProvision))
+                    return null;
+                if (
+                    samePeriod.Exists(f =>
+                        !candidates.Withholds(f) && !proofs[id].WithholdsFiledZero(f)
+                    )
+                )
+                    return null;
+                // Confirm can replace the selected operands, so judge the column it actually returns.
+                return
+                    bank.Confirm(sum) is { } confirmed
+                    && SameSpan(confirmed)
+                    && candidates.IsWholeSum(confirmed)
+                    ? confirmed
+                    : null;
+
+                bool SameSpan(FinancialFact candidate) =>
+                    (candidate.PeriodStart, candidate.PeriodEnd, candidate.Unit)
+                    == (sum.PeriodStart, sum.PeriodEnd, sum.Unit);
+            }
             if (banks.Count > 0)
             {
                 var ordinary = banks.Where(id => !beforeInterest.Contains(id)).ToList();
-                proofs =
-                    ordinary.Count == 0
-                        ? []
-                        : await BankTopLineFacts.LoadProofs(_financialFactRepository, ordinary);
+                if (ordinary.Count > 0)
+                    readings = await BankTopLineFacts.LoadProofReadings(
+                        _financialFactRepository,
+                        ordinary
+                    );
+                proofs = readings.ToDictionary(own => own.Key, own => own.Value.Proof);
                 // A filed zero that states no revenue was one of the figures the pick started from. Only the proof
                 // tells it, and every pick such a zero can have settled, the zero itself or a sum over it, has one here.
                 foreach (
@@ -671,7 +729,8 @@ public class FinancialFactComparisonReader
                     beforeInterest,
                     year,
                     period,
-                    yearsFromReports
+                    yearsFromReports,
+                    readings
                 );
                 // Where the filings refuse the sum, what each filing proves of its own revenue tag decides, and the
                 // series has judged them all. The fold above cannot: it added the refused tag up.
@@ -681,7 +740,7 @@ public class FinancialFactComparisonReader
                         && facts.Exists(f =>
                             f.EquityIssuerId == id
                             && conceptPriority.ContainsKey(f.FinancialConceptId)
-                            && proof.RefusesRevenueOf(f)
+                            && (proof.RefusesRevenueOf(f) || AfterProvisionOf(id).ProvesAmountOf(f))
                         )
                     )
                     .ToHashSet();
@@ -692,7 +751,9 @@ public class FinancialFactComparisonReader
                     refused,
                     year,
                     period,
-                    yearsFromReports
+                    yearsFromReports,
+                    readings,
+                    excludeDisputedProvision: true
                 );
                 foreach (var stockId in banks)
                 {
@@ -703,13 +764,22 @@ public class FinancialFactComparisonReader
                             best[stockId] = stated;
                             continue;
                         }
+                        if (SumAlone(stockId) is { } alone)
+                        {
+                            best[stockId] = alone;
+                            continue;
+                        }
                         best.Remove(stockId);
                         // Only a tag left out beside the refused sum explains the gap.
                         var leftOut = facts.FindAll(f =>
                             f.EquityIssuerId == stockId
                             && conceptPriority.ContainsKey(f.FinancialConceptId)
-                            && proofs[stockId].RefusesRevenueOf(f)
-                            && proofs[stockId].WithholdsRevenue(f, conceptsById)
+                            && (
+                                proofs[stockId].RefusesRevenueOf(f)
+                                    && proofs[stockId].WithholdsRevenue(f, conceptsById)
+                                || AfterProvisionOf(stockId).Read(f)
+                                    == BankRevenueReading.AfterProvision
+                            )
                         );
                         if (leftOut.Exists(proofs[stockId].WithholdsReportedComponent))
                             partialRevenue.Add(stockId);
@@ -801,7 +871,8 @@ public class FinancialFactComparisonReader
                         signedIssuers,
                         year,
                         period,
-                        yearsFromReports
+                        yearsFromReports,
+                        readings
                     )
                 )
                     if (BankSumProof.IsVerifiedNegativeRevenue(row))
@@ -828,13 +899,14 @@ public class FinancialFactComparisonReader
                 if (unread.Count > 0)
                 {
                     foreach (
-                        var (id, proof) in await BankTopLineFacts.LoadProofs(
+                        var (id, reading) in await BankTopLineFacts.LoadProofReadings(
                             _financialFactRepository,
                             unread
                         )
                     )
                     {
-                        proofs[id] = proof;
+                        readings[id] = reading;
+                        proofs[id] = reading.Proof;
                     }
                 }
                 foreach (
@@ -843,6 +915,8 @@ public class FinancialFactComparisonReader
                             proofs
                                 .GetValueOrDefault(row.Key)
                                 ?.WithholdsRevenue(row.Value, conceptsById) == true
+                            || AfterProvisionOf(row.Key).Read(row.Value)
+                                == BankRevenueReading.AfterProvision
                         )
                         .Select(row => row.Key)
                 )

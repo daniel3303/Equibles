@@ -701,7 +701,10 @@ public class FinancialStatementTools
         // A revenue tag that cannot be the bank's revenue leaves before a quarter is derived from it, so an earlier
         // filing's proven total can still fill the line, as in the series. Every figure derived later is judged by the
         // ones it comes from.
-        var revenueCandidates = bank?.Judge(revenueConcepts);
+        var revenueCandidates = bank?.Judge(
+            revenueConcepts,
+            facts.FindAll(f => revenueConceptIds.Contains(f.FinancialConceptId))
+        );
         bool IsWithheldRevenue(FinancialFact fact) =>
             revenueCandidates != null
             && revenueConceptIds.Contains(fact.FinancialConceptId)
@@ -722,7 +725,10 @@ public class FinancialStatementTools
                 || unprovenRevenue.Exists(own =>
                     IsQuarter(own)
                     // A zero, or a part, says nothing against the longer figures, which are judged on their own.
-                    && bank.Proof.WithholdsRevenue(own, revenueConcepts)
+                    && (
+                        bank.Proof.WithholdsRevenue(own, revenueConcepts)
+                        || revenueCandidates.IsAfterProvision(own)
+                    )
                     && own.PeriodEnd == fact.PeriodEnd
                     && own.Unit == fact.Unit
                     && !revenueCandidates.ProvesRemainder(fact)

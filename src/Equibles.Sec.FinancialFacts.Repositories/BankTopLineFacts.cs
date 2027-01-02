@@ -28,6 +28,9 @@ public static class BankTopLineFacts
     )
     {
         private readonly Lazy<List<FinancialFact>> _completeSums = new(() => []);
+        private readonly Lazy<BankRevenueAfterProvision> _afterProvisionRevenue = new(() =>
+            BankRevenueAfterProvision.None
+        );
 
         internal ProofReading(
             BankSumProof proof,
@@ -37,6 +40,7 @@ public static class BankTopLineFacts
             : this(proof, provisionLines)
         {
             _completeSums = new(() => BankSumProof.CompleteSums(facts, proof));
+            _afterProvisionRevenue = new(() => BankRevenueAfterProvision.Of(facts, proof));
             InterestIncome =
             [
                 .. facts
@@ -51,6 +55,13 @@ public static class BankTopLineFacts
         /// <summary><see cref="BankSumProof.CompleteSums"/> over the same read, worked out when first asked for.</summary>
         [JsonIgnore]
         public IReadOnlyList<FinancialFact> CompleteSums => _completeSums.Value;
+
+        /// <summary>
+        /// Which revenue tags the same read proves to be the line after the loan loss provision, worked out when first
+        /// asked for. An ordinary bank can have one, so <see cref="Proof"/> does not say it.
+        /// </summary>
+        [JsonIgnore]
+        public BankRevenueAfterProvision AfterProvisionRevenue => _afterProvisionRevenue.Value;
     }
 
     public sealed record Components(
@@ -85,10 +96,20 @@ public static class BankTopLineFacts
             private init;
         } = [];
 
+        /// <summary>
+        /// <see cref="ProofReading.AfterProvisionRevenue"/>. Only a reading holds it (<see cref="With(ProofReading)"/>).
+        /// </summary>
+        [JsonIgnore]
+        public BankRevenueAfterProvision AfterProvisionRevenue =>
+            Reading?.AfterProvisionRevenue ?? BankRevenueAfterProvision.None;
+
         // Only a load has the lines around the sums, so parts put together by a caller prove no sum whole.
         private ProofReading Reading { get; init; }
 
-        internal Components WithReading(ProofReading reading) =>
+        /// <summary>
+        /// The same parts with everything one read proves of them, for a caller that put the parts together itself.
+        /// </summary>
+        public Components With(ProofReading reading) =>
             With(reading.Proof) with
             {
                 ProvisionLines = reading.ProvisionLines,
@@ -99,7 +120,23 @@ public static class BankTopLineFacts
         public BankRevenueCandidates Judge(
             IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
             bool asOriginallyReported = false
-        ) => new(Proof, NetInterestIncome, NoninterestIncome, concepts, asOriginallyReported);
+        ) => Judge(concepts, [], asOriginallyReported);
+
+        /// <summary>
+        /// The same, also for a filing that repeats a line after the provision without the lines that prove it
+        /// (<see cref="BankRevenueCandidates.Revenue"/>).
+        /// </summary>
+        /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date.</param>
+        public BankRevenueCandidates Judge(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+            IReadOnlyCollection<FinancialFact> revenue,
+            bool asOriginallyReported = false
+        ) =>
+            new(Proof, NetInterestIncome, NoninterestIncome, concepts, asOriginallyReported)
+            {
+                AfterProvisionRevenue = AfterProvisionRevenue,
+                Revenue = revenue,
+            };
 
         /// <summary>Classify canonical annual revenue against these already loaded filing components.</summary>
         /// <param name="concepts">
@@ -139,7 +176,7 @@ public static class BankTopLineFacts
                 ProvisionLines,
                 Reading?.InterestIncome ?? [],
                 Proof,
-                Judge(concepts, asOriginallyReported),
+                Judge(concepts, revenue, asOriginallyReported),
                 concepts,
                 revenue,
                 shown,
@@ -262,6 +299,7 @@ public static class BankTopLineFacts
                 totals,
                 conceptsById,
                 Proof,
+                AfterProvisionRevenue,
                 asOriginallyReported,
                 out var components
             );
@@ -292,7 +330,7 @@ public static class BankTopLineFacts
             var zeros = components.FindAll(Proof.WithholdsFiledZero);
             if (zeros.Count > 0)
                 withheld = withheld.AndFiledZeros(zeros);
-            var candidates = Judge(conceptsById, asOriginallyReported);
+            var candidates = Judge(conceptsById, revenue, asOriginallyReported);
             // A fee the rules above already left out can have a proven sum in its place too.
             var inside = facts.FindAll(candidates.IsFeeInside);
             facts = withheld.Without(facts);
@@ -334,10 +372,33 @@ public static class BankTopLineFacts
             withheld = withheld
                 .JudgedBy(candidates)
                 .Beside(YearsBeforeInterest(facts, priority, conceptsById));
-            return (
-                WithSumsOf(components, withheld.YearsBeforeInterest, facts, priority),
+            var afterProvision = components.FindAll(candidates.IsAfterProvision);
+            facts = WithSumsOf(
+                components.FindAll(f => !candidates.IsAfterProvision(f)),
+                withheld.YearsBeforeInterest,
+                facts,
+                priority
+            );
+            if (afterProvision.Count == 0)
+                return (facts, priority, withheld);
+            (facts, withheld) = BankTopLine.FillAfterProvision(
+                facts,
+                afterProvision,
+                withheld,
+                candidates,
+                revenue,
+                NetInterestIncome,
+                NoninterestIncome,
                 priority,
-                withheld
+                conceptsById,
+                Confirm,
+                asOriginallyReported
+            );
+            // A total that took such a place can itself be before interest expense.
+            return (
+                facts,
+                priority,
+                withheld.Beside(YearsBeforeInterest(facts, priority, conceptsById))
             );
         }
 
@@ -526,7 +587,10 @@ public static class BankTopLineFacts
                 rows,
                 period =>
                     period.FinancialConceptId != BankTopLine.ConceptId
-                    && Proof.WithholdsRevenue(period, conceptsById)
+                    && (
+                        Proof.WithholdsRevenue(period, conceptsById)
+                        || AfterProvisionRevenue.Read(period) == BankRevenueReading.AfterProvision
+                    )
                     && !partial.Contains((period.FiscalYear, period.FiscalPeriod))
             );
         }
@@ -618,11 +682,27 @@ public static class BankTopLineFacts
     }
 
     /// <summary>Read the revenue components and their proof for a batch of issuers.</summary>
-    public static async Task<Dictionary<Guid, Components>> LoadMany(
+    public static Task<Dictionary<Guid, Components>> LoadMany(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
+    ) =>
+        LoadMany(
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            null,
+            cancellationToken
+        );
+
+    /// <summary>Read the batch with any proof readings already held for the same knowledge date.</summary>
+    public static async Task<Dictionary<Guid, Components>> LoadMany(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyDictionary<Guid, ProofReading> readings,
+        CancellationToken cancellationToken
     )
     {
         if (issuerIds.Count == 0)
@@ -636,7 +716,8 @@ public static class BankTopLineFacts
                 cancellationToken
             ),
             issuerIds,
-            cancellationToken
+            cancellationToken,
+            readings
         );
     }
 
@@ -656,7 +737,8 @@ public static class BankTopLineFacts
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<ConceptKey> concepts,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<Guid, ProofReading> readings = null
     )
     {
         var parts = Parts();
@@ -686,15 +768,20 @@ public static class BankTopLineFacts
             )
             .Select(p => p.Key)
             .ToList();
-        if (supported.Count != 0)
+        IReadOnlyDictionary<Guid, ProofReading> held =
+            readings ?? new Dictionary<Guid, ProofReading>();
+        foreach (var id in supported.Where(held.ContainsKey))
+            components[id] = components[id].With(held[id]);
+        var unread = supported.FindAll(id => !held.ContainsKey(id));
+        if (unread.Count != 0)
             foreach (
                 var (id, reading) in await LoadProofReadings(
                     financialFactRepository,
-                    supported,
+                    unread,
                     cancellationToken
                 )
             )
-                components[id] = components[id].WithReading(reading);
+                components[id] = components[id].With(reading);
         return components;
 
         List<FinancialFact> Of(Guid id, HashSet<(FactTaxonomy, string)> part) =>

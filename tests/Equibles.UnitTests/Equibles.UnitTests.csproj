@@ -166,6 +166,10 @@
       Include="../Shared/RecordedBankStatements.cs"
       Link="Helpers/RecordedBankStatements.cs"
     />
+    <Compile
+      Include="../Shared/RecordedProvisionBanks.cs"
+      Link="Helpers/RecordedProvisionBanks.cs"
+    />
     <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
     <Compile Include="../Shared/LateCusipFixture.cs" Link="Helpers/LateCusipFixture.cs" />
     <Compile
