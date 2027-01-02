@@ -6,13 +6,9 @@ namespace Equibles.Congress.Data.Models;
 
 /// <summary>
 /// Marks one source filing as fully ingested so sync cycles never re-download
-/// it. A row is written only after the filing was fetched, parsed and its data
-/// committed. Fetch failures (a missing or unreadable file) are never recorded,
-/// so those filings keep retrying; every verdict a parser reaches on readable
-/// bytes is deterministic (a scanned paper filing, rows it cannot read, an
-/// exchange it skips by policy) and IS recorded at the parser version that
-/// reached it, because re-reading the same bytes with the same parser cannot
-/// change the answer. A parser version bump reopens them, as does deleting rows.
+/// it. A row is written after its data is committed or its paper filing is
+/// identified. Fetch and parse failures leave the filing eligible for retry.
+/// A parser version bump can reopen recorded filings.
 /// </summary>
 [Index(nameof(Kind), nameof(SourceId), IsUnique = true)]
 public class CongressionalFilingRecord
@@ -29,10 +25,11 @@ public class CongressionalFilingRecord
 
     public DateOnly FilingDate { get; set; }
 
-    // Transactions or schedule lines the filing yielded; 0 also covers policy-skipped
-    // filings (scanned paper reports, candidate reports, exchange-only reports) and a
-    // readable filing whose rows the parser of that version could not read.
+    // Number of transactions or schedule lines extracted. Interpret with Verdict:
+    // a paper filing or older ledger row can have zero items without a known trade count.
     public int ItemCount { get; set; }
+
+    public CongressionalFilingVerdict Verdict { get; set; }
 
     /// <summary>
     /// The parser generation that produced this row's data. A lane that starts

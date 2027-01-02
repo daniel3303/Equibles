@@ -1,8 +1,10 @@
+using Equibles.Congress.Data.Models;
+
 namespace Equibles.Congress.HostedService.Models;
 
 /// <summary>
-/// A source filing a client fully handled this cycle: fetched, parsed and
-/// either yielded items or was skipped by a deterministic policy. The sync
+/// A source filing a client fully handled this cycle, including paper filings
+/// identified in source search results. The sync
 /// services persist these as <c>CongressionalFilingRecord</c> rows — but only
 /// after the cycle's data has been committed, so a failed persist re-fetches
 /// the filing instead of losing it. <c>RejectedRowCount</c> counts transaction-shaped rows the
@@ -13,5 +15,6 @@ public sealed record ProcessedFiling(
     string SourceId,
     DateOnly FilingDate,
     int ItemCount,
-    int RejectedRowCount = 0
+    int RejectedRowCount = 0,
+    CongressionalFilingVerdict Verdict = CongressionalFilingVerdict.Unknown
 );

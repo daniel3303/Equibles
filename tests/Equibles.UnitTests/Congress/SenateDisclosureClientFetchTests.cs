@@ -1,3 +1,5 @@
+using Equibles.Congress.Data.Models;
+using Equibles.Congress.HostedService.Models;
 using Equibles.Congress.HostedService.Services;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -15,8 +17,14 @@ namespace Equibles.UnitTests.Congress;
 public class SenateDisclosureClientFetchTests
 {
     private const string ReportUrl = "https://efdsearch.senate.gov/search/view/ptr/abc123/";
+    private const string PaperReportId = "0b1463c4-2f01-4d21-9a4a-b07d654c0f43";
 
-    private static string SearchJson(int recordsTotal, int rowCount)
+    private static string SearchJson(
+        int recordsTotal,
+        int rowCount,
+        string reportPath = "/search/view/ptr/abc123/",
+        string filedOn = "2024-01-15"
+    )
     {
         var rows = string.Join(
             ",",
@@ -24,8 +32,8 @@ public class SenateDisclosureClientFetchTests
                 .Range(0, rowCount)
                 .Select(_ =>
                     "[\"John\",\"Doe\",\"x\","
-                    + "\"<a href=\\\"/search/view/ptr/abc123/\\\">View</a>\","
-                    + "\"2024-01-15\"]"
+                    + $"\"<a href=\\\"{reportPath}\\\">View</a>\","
+                    + $"\"{filedOn}\"]"
                 )
         );
         return $"{{\"draw\":1,\"recordsTotal\":{recordsTotal},"
@@ -62,12 +70,58 @@ public class SenateDisclosureClientFetchTests
     private static SenateDisclosureClient Sut(FakeSenateBrowserSession session) =>
         new(session, Substitute.For<ILogger<SenateDisclosureClient>>());
 
-    [Fact]
-    public async Task GetRecentTransactions_SearchThenReport_FetchesEachReportUrl()
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task GetRecentTransactions_PaperSearchRow_OnlyRecordsNewMetadataWithoutFetchingReport(
+        bool alreadyRecorded,
+        int expectedFilingCount
+    )
     {
         var session = new FakeSenateBrowserSession();
-        session.Script.Enqueue(() => Ok(SearchJson(recordsTotal: 1, rowCount: 1)));
-        session.Script.Enqueue(() => Ok("<html><body>no transactions</body></html>"));
+        session.Script.Enqueue(() =>
+            Ok(SearchJson(1, 1, $"/search/view/paper/{PaperReportId}/", "01/15/2024"))
+        );
+
+        var result = await Sut(session)
+            .GetRecentTransactions(
+                new DateOnly(2024, 1, 1),
+                new DateOnly(2024, 1, 31),
+                alreadyRecorded ? new HashSet<string> { PaperReportId } : new HashSet<string>(),
+                CancellationToken.None
+            );
+
+        result.IsComplete.Should().BeTrue();
+        result.Transactions.Should().BeEmpty();
+        result.ProcessedFilings.Should().HaveCount(expectedFilingCount);
+        if (!alreadyRecorded)
+        {
+            result.ProcessedFilings[0].Should().Be(
+                new ProcessedFiling(
+                    PaperReportId,
+                    new DateOnly(2024, 1, 15),
+                    0,
+                    Verdict: CongressionalFilingVerdict.UnreadablePaper
+                )
+            );
+        }
+
+        session.FetchedUrls.Should().Equal("https://efdsearch.senate.gov/search/report/data/");
+    }
+
+    [Theory]
+    [InlineData("/search/view/paper/invalid-id/", "01/15/2024", true)]
+    [InlineData("/search/view/paper/" + PaperReportId + "/", "invalid-date", true)]
+    [InlineData("https://example.com/search/view/paper/" + PaperReportId + "/", "01/15/2024", false)]
+    [InlineData("/search/view/ptr/abc123/", "invalid-date", false)]
+    public async Task GetRecentTransactions_InvalidSearchMetadata_DoesNotRecordOrFetchReport(
+        string url,
+        string filedOn,
+        bool isComplete
+    )
+    {
+        var session = new FakeSenateBrowserSession();
+        session.Script.Enqueue(() => Ok(SearchJson(1, 1, url, filedOn)));
 
         var result = await Sut(session)
             .GetRecentTransactions(
@@ -77,7 +131,40 @@ public class SenateDisclosureClientFetchTests
                 CancellationToken.None
             );
 
-        result.Should().NotBeNull();
+        result.IsComplete.Should().Be(isComplete);
+        result.ProcessedFilings.Should().BeEmpty();
+        session.FetchedUrls.Should().Equal("https://efdsearch.senate.gov/search/report/data/");
+    }
+
+    [Fact]
+    public async Task GetRecentTransactions_ElectronicExchangeOnly_RecordsParsedZero()
+    {
+        var session = new FakeSenateBrowserSession();
+        session.Script.Enqueue(() => Ok(SearchJson(recordsTotal: 1, rowCount: 1)));
+        session.Script.Enqueue(() =>
+            Ok(
+                """
+                <table>
+                  <thead><tr><th>Date</th><th>Asset Name</th><th>Type</th><th>Amount</th></tr></thead>
+                  <tbody><tr><td>01/10/2024</td><td>Example Company</td><td>Exchange</td><td>$1,001 - $15,000</td></tr></tbody>
+                </table>
+                """
+            )
+        );
+
+        var result = await Sut(session)
+            .GetRecentTransactions(
+                new DateOnly(2024, 1, 1),
+                new DateOnly(2024, 1, 31),
+                new HashSet<string>(),
+                CancellationToken.None
+            );
+
+        result.IsComplete.Should().BeTrue();
+        result.Transactions.Should().BeEmpty();
+        var filing = result.ProcessedFilings.Should().ContainSingle().Which;
+        filing.Verdict.Should().Be(CongressionalFilingVerdict.Parsed);
+        filing.ItemCount.Should().Be(0);
         session.FetchedUrls.Should().Contain(ReportUrl);
     }
 

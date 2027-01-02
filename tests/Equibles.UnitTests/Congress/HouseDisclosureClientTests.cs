@@ -974,17 +974,14 @@ public class HouseDisclosureClientTests
     }
 
     [Theory]
-    [InlineData("house-ptr-scanned-paper.pdf")]
-    [InlineData("house-ptr-exchange-rows.pdf")]
+    [InlineData("house-ptr-scanned-paper.pdf", CongressionalFilingVerdict.UnreadablePaper)]
+    [InlineData("house-ptr-exchange-rows.pdf", CongressionalFilingVerdict.Parsed)]
+    [InlineData(null, CongressionalFilingVerdict.Parsed)]
     public async Task GetRecentTransactions_DeterministicNoRowVerdict_IsRecordedAsProcessed(
-        string fixture
+        string fixture,
+        CongressionalFilingVerdict expectedVerdict
     )
     {
-        // A scanned paper report and an exchange-only report both yield no trades, and both
-        // verdicts are deterministic — re-reading the same bytes cannot change them — so the
-        // filing is recorded with zero items and the cycle stays complete. Before this the
-        // per-filing catch left them unrecorded and production re-downloaded 1,330 such filings
-        // every cycle, and the House 2019 archive partition could never complete.
         const int year = 2025;
         const string docId = "20251234";
         var xml = $"""
@@ -1004,7 +1001,9 @@ public class HouseDisclosureClientTests
         var zipBytes = BuildZipWithSingleEntry($"{year}FD.xml", xml);
         var handler = new UrlRoutingHandler(
             zipBytes,
-            pdfBytes: await File.ReadAllBytesAsync(FixturePath(fixture))
+            pdfBytes: fixture == null
+                ? BuildTextPdf("ID Owner Asset Transaction Date Notification Amount Cap. Type Date Gains > $200?")
+                : await File.ReadAllBytesAsync(FixturePath(fixture))
         );
         using var httpClient = new HttpClient(handler);
         var sut = new HouseDisclosureClient(
@@ -1021,11 +1020,8 @@ public class HouseDisclosureClientTests
 
         result.Transactions.Should().BeEmpty();
         result.IsComplete.Should().BeTrue();
-        result
-            .ProcessedFilings.Should()
-            .ContainSingle()
-            .Which.Should()
-            .Be(new ProcessedFiling(docId, new DateOnly(year, 2, 1), 0));
+        var filing = result.ProcessedFilings.Should().ContainSingle().Which;
+        filing.Should().Be(new ProcessedFiling(docId, new DateOnly(year, 2, 1), 0, Verdict: expectedVerdict));
     }
 
     [Fact]
@@ -1077,7 +1073,15 @@ public class HouseDisclosureClientTests
             .ProcessedFilings.Should()
             .ContainSingle()
             .Which.Should()
-            .Be(new ProcessedFiling(docId, new DateOnly(year, 2, 1), 1, RejectedRowCount: 1));
+            .Be(
+                new ProcessedFiling(
+                    docId,
+                    new DateOnly(year, 2, 1),
+                    1,
+                    RejectedRowCount: 1,
+                    Verdict: CongressionalFilingVerdict.Parsed
+                )
+            );
     }
 
     // A one-page PDF with the given lines of Helvetica text, one per row, so the geometry

@@ -62,8 +62,8 @@ public class CongressionalTradeSyncService
     // consumed source row indices as rejected rows, so replay preserves later identities.
     // v10 (House): reads each row's filing status, so amended and deleted rows supersede the rows
     // they correct and deleted rows stop being stored as trades.
-    private const int CurrentHouseTradeParserVersion = 10;
-    private const int CurrentSenateTradeParserVersion = 6;
+    private const int CurrentHouseTradeParserVersion = 11;
+    private const int CurrentSenateTradeParserVersion = 7;
     private const int ReprocessPerCycleLimit = 1_000;
 
     public async Task SyncAll(CancellationToken ct)
@@ -275,6 +275,7 @@ public class CongressionalTradeSyncService
         var parserVersion = batch.ParserVersion;
         var recordable = FilterRecordable(batch.Result.ProcessedFilings, outcome);
         await _filingLedger.RecordProcessed(batch.Kind, recordable, ct, parserVersion);
+        LogFilingVerdicts(_logger, batch.Kind, recordable, parserVersion);
         await ReportPartiallyReadFilings(batch.Kind, recordable, parserVersion);
         await ReportTickerConflicts(batch.Kind, recordable, outcome, parserVersion);
         LogRowsDatedAfterFiling(batch.Kind, recordable, outcome, parserVersion);
@@ -294,6 +295,49 @@ public class CongressionalTradeSyncService
             batch.Result.Transactions.Count,
             ct
         );
+    }
+
+    internal static void LogFilingVerdicts(
+        ILogger logger,
+        CongressionalFilingKind kind,
+        IReadOnlyCollection<ProcessedFiling> recorded,
+        int parserVersion
+    )
+    {
+        if (recorded.Count == 0)
+            return;
+
+        var filings = recorded.DistinctBy(filing => filing.SourceId).ToList();
+        var unreadablePaper = filings
+            .Where(filing => filing.Verdict == CongressionalFilingVerdict.UnreadablePaper)
+            .ToList();
+        logger.LogInformation(
+            "Recorded {FilingCount} {FilingKind} filings at parser version {ParserVersion} "
+                + "({ParsedZeroItemFilingCount} parsed with zero items and no rejected rows, "
+                + "{UnreadablePaperFilingCount} unreadable paper, {UnknownVerdictFilingCount} unknown verdict)",
+            filings.Count,
+            kind,
+            parserVersion,
+            filings.Count(filing =>
+                filing.Verdict == CongressionalFilingVerdict.Parsed
+                && filing.ItemCount == 0
+                && filing.RejectedRowCount == 0
+            ),
+            unreadablePaper.Count,
+            filings.Count(filing => filing.Verdict == CongressionalFilingVerdict.Unknown)
+        );
+
+        foreach (var filing in unreadablePaper)
+        {
+            logger.LogInformation(
+                "Recorded {FilingKind} {SourceId} filed {FilingDate} as {FilingVerdict} at parser version {ParserVersion}",
+                kind,
+                filing.SourceId,
+                filing.FilingDate,
+                filing.Verdict,
+                parserVersion
+            );
+        }
     }
 
     // A recorded filing is not fetched again until a parser bump, so this runs once per partly

@@ -20,6 +20,7 @@ public class SenateDisclosureClient : IAsyncDisposable
 
     private const string BaseUrl = "https://efdsearch.senate.gov";
     private const string SearchDataUrl = BaseUrl + "/search/report/data/";
+    private const string PaperReportPath = "/search/view/paper/";
     private const string PtrReportTypeFilter = "[11]"; // Periodic Transaction Report
 
     private readonly ISenateBrowserSession _session;
@@ -45,7 +46,7 @@ public class SenateDisclosureClient : IAsyncDisposable
 
         var search = await SearchPtrReports(fromDate, toDate, ct);
         var newReports = search
-            .Reports.Where(r => !processedSourceIds.Contains(ExtractReportId(r.ReportUrl)))
+            .Reports.Where(r => !processedSourceIds.Contains(r.SourceId))
             .ToList();
         _logger.LogInformation(
             "Found {Count} Senate PTR reports between {From} and {To} ({New} not yet ingested)",
@@ -62,16 +63,33 @@ public class SenateDisclosureClient : IAsyncDisposable
             try
             {
                 ct.ThrowIfCancellationRequested();
-                var reportId = ExtractReportId(report.ReportUrl);
+                if (report.PaperReportId != null)
+                {
+                    result.ProcessedFilings.Add(
+                        new ProcessedFiling(
+                            report.SourceId,
+                            report.DateSubmitted,
+                            0,
+                            Verdict: CongressionalFilingVerdict.UnreadablePaper
+                        )
+                    );
+                    continue;
+                }
+
                 var reportTxns = await FetchAndParseReport(report, ct);
                 foreach (var txn in reportTxns)
                 {
-                    txn.SourceId = reportId;
+                    txn.SourceId = report.SourceId;
                     txn.FilingKind = CongressionalFilingKind.SenatePeriodicTransactionReport;
                 }
                 result.Transactions.AddRange(reportTxns);
                 result.ProcessedFilings.Add(
-                    new ProcessedFiling(reportId, report.DateSubmitted, reportTxns.Count)
+                    new ProcessedFiling(
+                        report.SourceId,
+                        report.DateSubmitted,
+                        reportTxns.Count,
+                        Verdict: CongressionalFilingVerdict.Parsed
+                    )
                 );
             }
             catch (OperationCanceledException)
@@ -195,28 +213,11 @@ public class SenateDisclosureClient : IAsyncDisposable
 
     private SenateReport ParseReportRow(List<string> row)
     {
-        if (row.Count < 5)
+        if (row is not { Count: >= 5 })
             return null;
 
-        var firstName = row[0]?.Trim() ?? "";
-        var lastName = row[1]?.Trim() ?? "";
-        var memberName = NormalizeMemberName($"{firstName} {lastName}");
-        if (string.IsNullOrEmpty(memberName))
-            return null;
-
-        var linkHtml = row[3] ?? "";
-        var hrefMatch = HrefRegex().Match(linkHtml);
-        if (!hrefMatch.Success)
-            return null;
-
-        var reportPath = hrefMatch.Groups[1].Value;
-        var reportUrl = reportPath.StartsWith("http") ? reportPath : BaseUrl + reportPath;
-
-        if (!IsValidDisclosureUrl(reportUrl, BaseUrl))
-            return null;
-
-        // Skip paper filings (scanned PDFs) — only HTML electronic filings are parseable
-        if (reportUrl.Contains("/view/paper/", StringComparison.OrdinalIgnoreCase))
+        var reportUrl = GetReportUrl(row[3]);
+        if (reportUrl == null)
             return null;
 
         // eFD dates are US MM/dd/yyyy — parse culture-pinned, not with the
@@ -228,22 +229,43 @@ public class SenateDisclosureClient : IAsyncDisposable
             return null;
         }
 
-        return new SenateReport(memberName, reportUrl, dateSubmitted.Value);
+        if (IsPaperReportUrl(reportUrl))
+        {
+            // Paper filings are identified from the search row. The viewer stays outside the
+            // fetch path even if the row lacks a usable identifier or submission date.
+            var path = new Uri(reportUrl).AbsolutePath;
+            if (!path.StartsWith(PaperReportPath, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var id = path[PaperReportPath.Length..].TrimEnd('/');
+            return Guid.TryParseExact(id, "D", out _)
+                ? new SenateReport(null, reportUrl, dateSubmitted.Value, id)
+                : null;
+        }
+
+        var firstName = row[0]?.Trim() ?? "";
+        var lastName = row[1]?.Trim() ?? "";
+        var memberName = NormalizeMemberName($"{firstName} {lastName}");
+        return string.IsNullOrEmpty(memberName)
+            ? null
+            : new SenateReport(memberName, reportUrl, dateSubmitted.Value);
     }
 
-    private static bool IsIntentionalPaperFiling(IReadOnlyList<string> row)
-    {
-        if (row.Count < 4)
-            return false;
+    private static bool IsIntentionalPaperFiling(IReadOnlyList<string> row) =>
+        row is { Count: >= 4 } && IsPaperReportUrl(GetReportUrl(row[3]));
 
-        var hrefMatch = HrefRegex().Match(row[3] ?? "");
+    private static bool IsPaperReportUrl(string url) =>
+        url?.Contains("/view/paper/", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static string GetReportUrl(string linkHtml)
+    {
+        var hrefMatch = HrefRegex().Match(linkHtml ?? "");
         if (!hrefMatch.Success)
-            return false;
+            return null;
 
         var path = hrefMatch.Groups[1].Value;
         var reportUrl = path.StartsWith("http") ? path : BaseUrl + path;
-        return IsValidDisclosureUrl(reportUrl, BaseUrl)
-            && reportUrl.Contains("/view/paper/", StringComparison.OrdinalIgnoreCase);
+        return IsValidDisclosureUrl(reportUrl, BaseUrl) ? reportUrl : null;
     }
 
     private sealed record SenateReportSearchResult(
@@ -271,7 +293,7 @@ public class SenateDisclosureClient : IAsyncDisposable
         )
         {
             throw new InvalidDataException(
-                $"Senate PTR report {ExtractReportId(report.ReportUrl)} has no recognized transaction rows"
+                $"Senate PTR report {report.SourceId} has no recognized transaction rows"
             );
         }
 
@@ -376,5 +398,13 @@ public class SenateDisclosureClient : IAsyncDisposable
         await _session.DisposeAsync();
     }
 
-    private record SenateReport(string MemberName, string ReportUrl, DateOnly DateSubmitted);
+    private sealed record SenateReport(
+        string MemberName,
+        string ReportUrl,
+        DateOnly DateSubmitted,
+        string PaperReportId = null
+    )
+    {
+        public string SourceId => PaperReportId ?? ExtractReportId(ReportUrl);
+    }
 }
