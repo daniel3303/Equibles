@@ -37,6 +37,9 @@ public static class BankRevenueSeries
     )
     {
         public static Rows None { get; } = new([], [], new HashSet<int>(), []);
+
+        /// <summary>What the reading leaves out, which also knows the totals it put under their own period.</summary>
+        public WithheldBankRevenue Withheld { get; init; } = WithheldBankRevenue.None;
     }
 
     /// <summary>Read the canonical revenue alias across an issuer's fiscal periods.</summary>
@@ -253,10 +256,15 @@ public static class BankRevenueSeries
             annual: annual,
             includeBaselineFourths: true
         );
+        // A total a later report states for a period that had only a line after the provision is under no tag of the
+        // period's own reports.
         return new Rows(
-            SumsOf(rows.Today),
+            rows.Today.FindAll(row =>
+                row.FinancialConceptId == BankTopLine.ConceptId || rows.Withheld.IsRehomed(row)
+            ),
             rows.WithFirstFiled.FindAll(row =>
                 row.FinancialConceptId == BankTopLine.ConceptId
+                || rows.Withheld.IsRehomed(row)
                 || row.AsFirstFiled && rows.ReplacedYears.Contains(row.FiscalYear)
             ),
             rows.ReplacedYears,
@@ -275,7 +283,9 @@ public static class BankRevenueSeries
         IReadOnlyCollection<Guid> issuerIds,
         int year,
         SecFiscalPeriod period,
-        IReadOnlyDictionary<Guid, bool> yearsFromReports
+        IReadOnlyDictionary<Guid, bool> yearsFromReports,
+        IReadOnlyDictionary<Guid, BankTopLineFacts.ProofReading> readings,
+        bool excludeDisputedProvision = false
     )
     {
         if (issuerIds.Count == 0)
@@ -307,7 +317,13 @@ public static class BankRevenueSeries
             issuerIds,
             held: revenue
         );
-        var banks = await BankTopLineFacts.LoadMany(repository, conceptRepository, issuerIds);
+        var banks = await BankTopLineFacts.LoadMany(
+            repository,
+            conceptRepository,
+            issuerIds,
+            readings,
+            default
+        );
         var byIssuer = revenue.ToLookup(f => f.EquityIssuerId);
         var rows = banks.ToDictionary(
             pair => pair.Key,
@@ -332,24 +348,35 @@ public static class BankRevenueSeries
                 (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
                 && BankStatedTotals.IsMissing(figure, rows[figure.EquityIssuerId])
         );
-        return rows.Select(pair =>
-                (
-                    pair.Key,
-                    Row: banks[pair.Key]
-                        .Proof.FillVerifiedNegativeRevenue(
-                            stated.For(pair.Key).Fill(pair.Value),
-                            concepts,
-                            inScope: figure =>
-                                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
-                        )
-                        .Find(f =>
-                            (f.FiscalYear, f.FiscalPeriod) == (year, period)
-                            && !StatementQuarterDerivation.IsDerived(f)
-                        )
-                )
-            )
+        return rows.Select(pair => (pair.Key, Row: ReadPeriod(pair.Key, pair.Value)))
             .Where(pair => pair.Row != null)
             .ToDictionary(pair => pair.Key, pair => pair.Row);
+
+        FinancialFact ReadPeriod(Guid issuerId, List<FinancialFact> history)
+        {
+            var bank = banks[issuerId];
+            var row = bank
+                .Proof.FillVerifiedNegativeRevenue(
+                    stated.For(issuerId).Fill(history),
+                    concepts,
+                    inScope: figure => (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                )
+                .Find(f =>
+                    (f.FiscalYear, f.FiscalPeriod) == (year, period)
+                    && !StatementQuarterDerivation.IsDerived(f)
+                );
+            if (
+                !excludeDisputedProvision
+                || row == null
+                || !bank.AfterProvisionRevenue.ProvesAmountOf(row)
+            )
+                return row;
+            // Another tag can state the same amount. Only the history's exact tag can establish an unresolved repeat.
+            return bank.Judge(concepts, byIssuer[issuerId].ToList())
+                .IsDisputedAfterProvisionRepeat(row)
+                ? null
+                : row;
+        }
     }
 
     // The caller's concepts of the revenue alias, each with its rank there.
@@ -571,10 +598,10 @@ public static class BankRevenueSeries
             );
         }
         if (candidates == null)
-            return new Rows(filled, filled, replacedYears, withheldYears);
+            return new Rows(filled, filled, replacedYears, withheldYears) { Withheld = withheld };
 
         var overlay = OverlayFirstFiled(candidates, filled, firstFiled, KeepsInputs);
-        return new Rows(filled, overlay, replacedYears, withheldYears);
+        return new Rows(filled, overlay, replacedYears, withheldYears) { Withheld = withheld };
 
         List<FinancialFact> WithheldYears()
         {
