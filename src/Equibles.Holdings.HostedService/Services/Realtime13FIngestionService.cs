@@ -389,7 +389,8 @@ public class Realtime13FIngestionService
             cancellationToken,
             storedDatesByAccession,
             unstoredBeforeWalk,
-            toPersist => EnqueueReplayObligations(toPersist, cancellationToken)
+            toPersist => EnqueueReplayObligations(toPersist, cancellationToken),
+            EarlierBookRowsCleared
         );
     }
 
@@ -466,7 +467,14 @@ public class Realtime13FIngestionService
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, IReadOnlySet<DateOnly>> storedDatesByAccession = null,
         IReadOnlySet<string> unstoredBeforeWalk = null,
-        Func<IReadOnlyList<EdgarDailyIndexEntry>, Task> enqueueReplay = null
+        Func<IReadOnlyList<EdgarDailyIndexEntry>, Task> enqueueReplay = null,
+        Func<
+            EdgarDailyIndexEntry,
+            DateOnly,
+            IReadOnlyList<EdgarDailyIndexEntry>,
+            CancellationToken,
+            Task<bool>
+        > earlierBookCleared = null
     )
     {
         var candidateDates = new HashSet<DateOnly>[sorted.Count];
@@ -539,14 +547,7 @@ public class Realtime13FIngestionService
         var dirtyBooks = new HashSet<DateOnly>();
         var replayingAll = false;
         var skipped = 0;
-        var attempts =
-            new List<(
-                string Accession,
-                bool Settled,
-                bool Imported,
-                HoldingsImportFailureReason? Closure,
-                HashSet<DateOnly> Dates
-            )>();
+        var attempts = new EntryImport?[sorted.Count];
         for (var i = 0; i < sorted.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -595,7 +596,6 @@ public class Realtime13FIngestionService
             var result = await import(entry);
             var settled =
                 result.Outcome is EntryImportOutcome.Imported or EntryImportOutcome.Skipped;
-            var imported = result.Outcome == EntryImportOutcome.Imported;
             var wasReplayingAll = replayingAll;
             var newlyDirtied = new HashSet<DateOnly>();
             if (!settled && !result.HoldingsUntouched)
@@ -655,31 +655,11 @@ public class Realtime13FIngestionService
             if ((!wasReplayingAll && replayingAll) || newlyDirtied.Count > 0)
                 await EnsureLaterReplaysPersisted(i, newlyDirtied, allLater: replayingAll);
 
-            var attemptDates = new HashSet<DateOnly>(entryDates);
-            foreach (var affectedDate in result.AffectedDates)
-            {
-                if (affectedDate != default)
-                    attemptDates.Add(affectedDate);
-            }
-            attempts.Add(
-                (
-                    entry.AccessionNumber,
-                    settled,
-                    imported,
-                    settled ? result.ClosedWithoutRows : null,
-                    attemptDates
-                )
-            );
+            attempts[i] = result;
         }
 
-        // Mark only after the whole walk: a marker written before the replay behind it finished
-        // would let an interrupted walk skip that filing and leave it over a later amendment.
-        await recordProcessed(
-            attempts.Where(attempt => attempt.Settled).Select(attempt => attempt.Accession).ToList()
-        );
-
-        // A pending filing settles once it and every later attempt on its book(s) settled; a
-        // failure with no known dates blocks every earlier pending filing as a fail-safe.
+        // Ordinary failures block the affected books. Supersession needs an uninterrupted
+        // successful suffix and an actual replacement for the same source period.
         var resolvable = new List<string>();
         var enqueuedResolvable = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         var closedWithoutRows = new Dictionary<string, HoldingsImportFailureReason>(
@@ -688,11 +668,51 @@ public class Realtime13FIngestionService
         var failedBooks = new HashSet<DateOnly>();
         var laterFailedAll = false;
         var allSettled = true;
-        for (var index = attempts.Count - 1; index >= 0; index--)
+        var recorded = new List<string>();
+        var imported = 0;
+        var replacements = new HashSet<(string Cik, DateOnly ReportDate)>();
+        var skippedBooks = new HashSet<DateOnly>();
+        for (var index = sorted.Count - 1; index >= 0; index--)
         {
-            var (accession, settled, _, closure, attemptDates) = attempts[index];
-            if (!settled)
+            var entry = sorted[index];
+            if (attempts[index] is not { } attempt)
             {
+                skippedBooks.UnionWith(candidateDates[index]);
+                continue;
+            }
+
+            var accession = entry.AccessionNumber;
+            var attemptDates = candidateDates[index];
+            foreach (var date in attempt.AffectedDates)
+                if (date != default)
+                    attemptDates.Add(date);
+
+            if (attempt.Outcome is not (EntryImportOutcome.Imported or EntryImportOutcome.Skipped))
+            {
+                // Stored and vacated dates are useful for blocking, never for proving replacement.
+                if (
+                    allSettled
+                    && attempt.ProvisionalUntracked is { } provisional
+                    && replacements.Contains((entry.Cik, provisional.ReportDate))
+                    && !skippedBooks.Contains(provisional.ReportDate)
+                    && earlierBookCleared != null
+                    && await earlierBookCleared(
+                        entry,
+                        provisional.ReportDate,
+                        sorted,
+                        cancellationToken
+                    )
+                )
+                {
+                    recorded.Add(accession);
+                    closedWithoutRows[accession] =
+                        HoldingsImportFailureReason.SupersededByRestatement;
+                    enqueuedResolvable[accession] = provisional.AttemptedAt;
+                    if (pendingAccessions.Contains(accession))
+                        resolvable.Add(accession);
+                    continue;
+                }
+
                 allSettled = false;
                 if (attemptDates.Count == 0)
                     laterFailedAll = true;
@@ -701,33 +721,44 @@ public class Realtime13FIngestionService
                 continue;
             }
 
-            var isOriginalPending = pendingAccessions.Contains(accession);
-            var isWalkEnqueued = enqueuedReplay.Contains(accession);
-            if (!isOriginalPending && !isWalkEnqueued)
-                continue;
+            recorded.Add(accession);
+            if (attempt.Outcome == EntryImportOutcome.Imported)
+            {
+                imported++;
+                if (attempt.VerifiedRestatementPeriod is { } period)
+                    replacements.Add((entry.Cik, period));
+            }
 
-            var blocked =
+            if (
                 laterFailedAll
                 || (
                     attemptDates.Count == 0
                         ? failedBooks.Count > 0
                         : attemptDates.Overlaps(failedBooks)
-                );
-            if (blocked)
+                )
+            )
                 continue;
 
-            if (isOriginalPending)
+            if (pendingAccessions.Contains(accession))
                 resolvable.Add(accession);
             else if (enqueuedAttemptedAt.TryGetValue(accession, out var attemptedAt))
                 enqueuedResolvable[accession] = attemptedAt;
+            else
+                continue;
 
-            if (closure is { } reason)
+            if (attempt.ClosedWithoutRows is { } reason)
                 closedWithoutRows[accession] = reason;
         }
         resolvable.Reverse();
+
+        // Mark only after the whole walk: a marker written before the replay behind it finished
+        // would let an interrupted walk skip that filing and leave it over a later amendment.
+        recorded.Reverse();
+        await recordProcessed(recorded);
+
         return new RecoveryReplayResult(
-            attempts.Count,
-            attempts.Count(attempt => attempt.Imported),
+            sorted.Count - skipped,
+            imported,
             skipped,
             resolvable,
             Complete: allSettled
@@ -748,7 +779,9 @@ public class Realtime13FIngestionService
         bool HoldingsUntouched,
         HoldingsImportFailureReason? ClosedWithoutRows = null,
         IReadOnlyList<DateOnly> AffectedDates = null,
-        bool StoredPositions = false
+        bool StoredPositions = false,
+        (DateOnly ReportDate, DateTime AttemptedAt)? ProvisionalUntracked = null,
+        DateOnly? VerifiedRestatementPeriod = null
     )
     {
         public IReadOnlyList<DateOnly> AffectedDates { get; init; } = AffectedDates ?? [];
@@ -936,7 +969,10 @@ public class Realtime13FIngestionService
                         EntryImportOutcome.Imported,
                         importResult.HoldingsUntouched,
                         UntrackedClosure(filing),
-                        affectedDates
+                        affectedDates,
+                        VerifiedRestatementPeriod: IsSourceVerifiedRestatement(filing)
+                            ? filing.PeriodOfReport
+                            : null
                     ),
                     cancellationToken
                 );
@@ -948,7 +984,7 @@ public class Realtime13FIngestionService
                     entry.Cik,
                     filing.PeriodOfReport
                 );
-            await RecordFailure(
+            var attemptedAt = await RecordFailure(
                 entry,
                 filing.PeriodOfReport,
                 HoldingsImportFailureReason.Incomplete,
@@ -957,7 +993,12 @@ public class Realtime13FIngestionService
             return new EntryImport(
                 EntryImportOutcome.Incomplete,
                 importResult.HoldingsUntouched,
-                AffectedDates: affectedDates
+                AffectedDates: affectedDates,
+                ProvisionalUntracked: importResult.UntrackedPositionsOnly
+                && importResult.HoldingsUntouched
+                && filing.IsAmendment
+                    ? (filing.PeriodOfReport, attemptedAt)
+                    : null
             );
         }
 
@@ -993,7 +1034,10 @@ public class Realtime13FIngestionService
                 EntryImportOutcome.Imported,
                 false,
                 AffectedDates: affectedDates,
-                StoredPositions: importResult.InsertedHoldings > 0
+                StoredPositions: importResult.InsertedHoldings > 0,
+                VerifiedRestatementPeriod: IsSourceVerifiedRestatement(filing)
+                    ? filing.PeriodOfReport
+                    : null
             ),
             cancellationToken
         );
@@ -1056,6 +1100,11 @@ public class Realtime13FIngestionService
             StringComparison.OrdinalIgnoreCase
         );
 
+    internal static bool IsSourceVerifiedRestatement(Parsed13FFiling filing) =>
+        filing.CompleteSubmissionVerified
+        && filing.IsAmendment
+        && string.Equals(filing.AmendmentType, "RESTATEMENT", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Whether the filer's quarter retains tracked rows written by this filing or an earlier one.
     /// Rows a later filing wrote are its own, so this filing cannot shape them whatever it
@@ -1069,26 +1118,66 @@ public class Realtime13FIngestionService
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var holdings = scope.ServiceProvider.GetRequiredService<InstitutionalHoldingRepository>();
-        // Same ordering key as the recovery walk: filing date, then ordinal accession.
         return await holdings
+            .Get13FBookRowsThrough(
+                filing.Cik,
+                filing.PeriodOfReport,
+                entry.DateFiled,
+                entry.AccessionNumber
+            )
+            .AnyAsync(cancellationToken);
+    }
+
+    private async Task<bool> EarlierBookRowsCleared(
+        EdgarDailyIndexEntry entry,
+        DateOnly reportDate,
+        IReadOnlyList<EdgarDailyIndexEntry> tail,
+        CancellationToken cancellationToken
+    )
+    {
+        var earlierBookAccessions = tail.Where(candidate =>
+                candidate.Cik == entry.Cik
+                && candidate.ReportDate == reportDate
+                && (
+                    candidate.DateFiled < entry.DateFiled
+                    || (
+                        candidate.DateFiled == entry.DateFiled
+                        && string.Compare(
+                            candidate.AccessionNumber,
+                            entry.AccessionNumber,
+                            StringComparison.Ordinal
+                        ) <= 0
+                    )
+                )
+            )
+            .Select(candidate => candidate.AccessionNumber)
+            .Append(entry.AccessionNumber)
+            .ToList();
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var holdings = scope.ServiceProvider.GetRequiredService<InstitutionalHoldingRepository>();
+        var cik = entry.Cik.TrimStart('0');
+        // A pre-walk filing may still own positions under a stale report date.
+        var history = holdings.Get13FBookAccessionsThrough(
+            cik,
+            reportDate,
+            entry.DateFiled,
+            entry.AccessionNumber
+        );
+        var byAccession = holdings
             .GetAll()
-            .AnyAsync(
-                h =>
-                    h.InstitutionalHolder.Cik == filing.Cik
-                    && h.ReportDate == filing.PeriodOfReport
-                    && h.FilingType == FilingType.Form13F
-                    && (
-                        h.FilingDate < entry.DateFiled
-                        || (
-                            h.FilingDate == entry.DateFiled
-                            && (
-                                h.AccessionNumber == null
-                                || string.Compare(h.AccessionNumber, entry.AccessionNumber) <= 0
-                            )
-                        )
-                    ),
-                cancellationToken
+            .Where(h => h.InstitutionalHolder.Cik == cik && h.FilingType == FilingType.Form13F)
+            .Where(h =>
+                h.AccessionNumber != null
+                && (
+                    earlierBookAccessions.Contains(h.AccessionNumber)
+                    || history.Contains(h.AccessionNumber)
+                )
             );
+        return !await holdings
+            .Get13FBookRowsThrough(cik, reportDate, entry.DateFiled, entry.AccessionNumber)
+            .Select(h => h.Id)
+            .Concat(byAccession.Select(h => h.Id))
+            .AnyAsync(cancellationToken);
     }
 
     // Recorded before the import: a report that withholds its whole book stores no holdings, and
@@ -1291,7 +1380,7 @@ public class Realtime13FIngestionService
         return true;
     }
 
-    private async Task RecordFailure(
+    private async Task<DateTime> RecordFailure(
         EdgarDailyIndexEntry entry,
         DateOnly? reportDate,
         HoldingsImportFailureReason reason,
@@ -1299,7 +1388,7 @@ public class Realtime13FIngestionService
     )
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
-        await scope
+        return await scope
             .ServiceProvider.GetRequiredService<HoldingsImportFailureRepository>()
             .Record(
                 entry.AccessionNumber,

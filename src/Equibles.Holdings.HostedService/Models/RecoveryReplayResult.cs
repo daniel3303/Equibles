@@ -26,9 +26,9 @@ public record RecoveryReplayResult(
     > ClosedWithoutRows { get; init; } = new Dictionary<string, HoldingsImportFailureReason>();
 
     /// <summary>
-    /// Later processed filings persisted as <see cref="HoldingsImportFailureReason.StoredReplay"/>
-    /// during the walk that subsequently settled, paired with the UTC timestamp recorded right
-    /// before each entry's import attempt started.
+    /// Resolvable ledger rows written during the walk, with the cutoff for resolution.
+    /// Stored replays use their import start and superseded filings use the timestamp
+    /// returned by their provisional failure write.
     /// </summary>
     public IReadOnlyDictionary<string, DateTime> EnqueuedResolvable { get; init; } =
         new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);

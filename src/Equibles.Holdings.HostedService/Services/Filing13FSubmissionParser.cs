@@ -74,9 +74,11 @@ internal static class Filing13FSubmissionParser
         // filenames so the existing standalone-XML route need not rediscover this directory.
         var fallback = new Parsed13FSubmission(null, artifacts.Select(a => a.FileName).ToList());
         if (
-            filing.Holdings.Count != filing.TableEntryTotal
-            || filing.Holdings.Sum(h => h.Value) != filing.TableValueTotal
-            || (filing.Holdings.Count == 0 && !filing.IsAmendment)
+            (
+                filing.Holdings.Count != filing.TableEntryTotal
+                || filing.Holdings.Sum(h => h.Value) != filing.TableValueTotal
+                || (filing.Holdings.Count == 0 && !filing.IsAmendment)
+            ) && !Filing13FZeroPositionEvidence.IsDeclaredZeroPlaceholderRestatement(filing)
         )
             // Nonempty originals can use their filed rows if the standalone table is
             // unavailable. Unreconciled totals cannot prove an empty book or an amendment.

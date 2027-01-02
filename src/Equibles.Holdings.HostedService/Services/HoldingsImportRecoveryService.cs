@@ -202,31 +202,23 @@ public class HoldingsImportRecoveryService(
             .Where(row => outOfScope.Contains(row.AccessionNumber))
             .Select(row => row.AccessionNumber)
             .ToList();
-        var resolved = replay.Complete
-            ? pending.Select(row => row.AccessionNumber).ToList()
-            : replay
-                .Resolvable.Concat(outOfScopePending)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-        // A row closed without storing anything names the source's proof, so a resolved row that
-        // kept its failure reason always means the filing's holdings were written.
+        var resolved = (
+            replay.Complete
+                ? pending.Select(row => row.AccessionNumber)
+                : replay.Resolvable.Concat(outOfScopePending)
+        )
+            .Union(replay.EnqueuedResolvable.Keys, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        // Rows queued or updated during this walk have their own cutoff. A newer failure or
+        // rescan must survive even if the remaining filings completed successfully.
         foreach (var accession in resolved)
             await failures.Resolve(
                 accession,
                 cancellationToken,
-                startedAt,
+                replay.EnqueuedResolvable.GetValueOrDefault(accession, startedAt),
                 outOfScope.Contains(accession) ? HoldingsImportFailureReason.OutsideHistoryWindow
                     : replay.ClosedWithoutRows.TryGetValue(accession, out var closure) ? closure
                     : null
-            );
-        // Walk-enqueued StoredReplay obligations were inserted after startedAt, so each settles
-        // against the timestamp recorded immediately before its own import attempt ran.
-        foreach (var (accession, attemptedAt) in replay.EnqueuedResolvable)
-            await failures.Resolve(
-                accession,
-                cancellationToken,
-                attemptedAt,
-                replay.ClosedWithoutRows.TryGetValue(accession, out var closure) ? closure : null
             );
         if (resolved.Count == 0)
         {
@@ -239,9 +231,8 @@ public class HoldingsImportRecoveryService(
             return;
         }
         logger.LogInformation(
-            "Holdings recovery resolved {Resolved} of {Failures} failed filings for CIK {Cik}; replayed {Filings} filings, skipped {Skipped} unchanged",
+            "Holdings recovery attempted {Resolutions} resolutions for CIK {Cik} after replaying {Filings} filings and skipping {Skipped} unchanged",
             resolved.Count,
-            pending.Count,
             cik,
             replay.Imported,
             replay.Skipped

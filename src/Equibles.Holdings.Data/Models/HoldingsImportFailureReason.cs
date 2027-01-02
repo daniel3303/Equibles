@@ -45,4 +45,8 @@ public enum HoldingsImportFailureReason
     // place in an ordered replay is owed, so it withholds nothing from a quarter.
     [Display(Name = "Stored filing awaiting ordered replay")]
     StoredReplay,
+
+    // Appended because stored values are positional; no database migration is required.
+    [Display(Name = "Superseded by later restatement")]
+    SupersededByRestatement,
 }

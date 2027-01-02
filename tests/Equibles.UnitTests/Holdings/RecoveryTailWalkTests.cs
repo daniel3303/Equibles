@@ -587,6 +587,127 @@ public class RecoveryTailWalkTests
     }
 
     [Fact]
+    public async Task ProvisionalUntrackedIntermediate_SettlesAfterLaterVerifiedRestatementClearsTheBook()
+    {
+        var quarter = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("original", quarter, ImportedFor(quarter)),
+            ("placeholder", quarter, ProvisionalFor(quarter)),
+            ("addition", quarter, UntrackedAdditionFor(quarter)),
+            ("restatement", quarter, VerifiedRestatementFor(quarter)),
+            ("later-addition", quarter, ImportedFor(quarter))
+        );
+
+        var result = await walk.Run(
+            pending: ["original", "placeholder"],
+            processed: [],
+            earlierBookCleared: true
+        );
+
+        walk.Attempted.Should()
+            .Equal(["original", "placeholder", "addition", "restatement", "later-addition"]);
+        result.Complete.Should().BeTrue();
+        result.Resolvable.Should().Equal(["original", "placeholder"]);
+        result
+            .ClosedWithoutRows.Should()
+            .Contain("placeholder", HoldingsImportFailureReason.SupersededByRestatement);
+        walk.Recorded.Should().Contain("placeholder");
+    }
+
+    [Theory]
+    [InlineData("restatement-failed")]
+    [InlineData("no-restatement")]
+    [InlineData("later-addition-failed")]
+    [InlineData("book-still-held")]
+    [InlineData("other-quarter-failed")]
+    public async Task ProvisionalUntrackedIntermediate_StaysUnresolvedWhenTheLaterTailDoesNotClear(
+        string shape
+    )
+    {
+        var quarter = new DateOnly(2026, 6, 30);
+        var restatement =
+            shape == "restatement-failed"
+                ? new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [quarter])
+                : VerifiedRestatementFor(quarter);
+        var laterPeriod = shape == "other-quarter-failed" ? new DateOnly(2026, 9, 30) : quarter;
+        var laterAddition = shape is "later-addition-failed" or "other-quarter-failed"
+            ? new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [laterPeriod])
+            : ImportedFor(laterPeriod);
+        var walk =
+            shape == "no-restatement"
+                ? new DatedWalk(
+                    ("original", quarter, ImportedFor(quarter)),
+                    ("placeholder", quarter, ProvisionalFor(quarter)),
+                    ("addition", quarter, UntrackedAdditionFor(quarter))
+                )
+                : new DatedWalk(
+                    ("original", quarter, ImportedFor(quarter)),
+                    ("placeholder", quarter, ProvisionalFor(quarter)),
+                    ("addition", quarter, UntrackedAdditionFor(quarter)),
+                    ("restatement", quarter, restatement),
+                    ("later-addition", laterPeriod, laterAddition)
+                );
+
+        var result = await walk.Run(
+            pending: ["original", "placeholder"],
+            processed: [],
+            earlierBookCleared: shape != "book-still-held"
+        );
+
+        result.Complete.Should().BeFalse();
+        result.Resolvable.Should().BeEmpty();
+        result.ClosedWithoutRows.Should().NotContainKey("placeholder");
+        walk.Recorded.Should().NotContain("placeholder");
+    }
+
+    [Fact]
+    public async Task RestatementVacatingAnEarlierQuarter_CannotSupersedeThatQuartersPlaceholder()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("original", q1, ImportedFor(q1)),
+            ("placeholder", q1, ProvisionalFor(q1)),
+            ("restatement", q2, VerifiedRestatementFor(q2) with { AffectedDates = [q2, q1] })
+        );
+
+        var result = await walk.Run(
+            pending: ["original", "placeholder"],
+            processed: [],
+            storedDates: new Dictionary<string, IReadOnlySet<DateOnly>>
+            {
+                ["restatement"] = new HashSet<DateOnly> { q1 },
+            },
+            earlierBookCleared: true
+        );
+
+        result.Complete.Should().BeFalse();
+        result.Resolvable.Should().BeEmpty();
+        result.ClosedWithoutRows.Should().NotContainKey("placeholder");
+        walk.Recorded.Should().NotContain("placeholder");
+    }
+
+    [Fact]
+    public async Task InterruptedWalk_LeavesAProvisionalIntermediateUnsettled()
+    {
+        var quarter = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("original", quarter, ImportedFor(quarter)),
+            ("placeholder", quarter, ProvisionalFor(quarter)),
+            ("restatement", quarter, VerifiedRestatementFor(quarter))
+        )
+        {
+            CancelAt = "restatement",
+        };
+
+        var run = () =>
+            walk.Run(pending: ["original", "placeholder"], processed: [], earlierBookCleared: true);
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        walk.Recorded.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task UninterruptedWalkWithEnqueuedReplay_ReportsEnqueuedResolvableSeparatelyFromOriginalPending()
     {
         var q1 = new DateOnly(2026, 3, 31);
@@ -626,6 +747,30 @@ public class RecoveryTailWalkTests
             StoredPositions: false
         );
 
+    private static EntryImport ProvisionalFor(DateOnly reportDate) =>
+        new(
+            EntryImportOutcome.Incomplete,
+            true,
+            AffectedDates: [reportDate],
+            ProvisionalUntracked: (reportDate, DateTime.UnixEpoch)
+        );
+
+    private static EntryImport UntrackedAdditionFor(DateOnly reportDate) =>
+        new(
+            EntryImportOutcome.Imported,
+            true,
+            HoldingsImportFailureReason.NoTrackedPositions,
+            [reportDate]
+        );
+
+    private static EntryImport VerifiedRestatementFor(DateOnly reportDate) =>
+        new(
+            EntryImportOutcome.Imported,
+            false,
+            AffectedDates: [reportDate],
+            VerifiedRestatementPeriod: reportDate
+        );
+
     private sealed class DatedWalk(
         params (string Accession, DateOnly? ReportDate, EntryImport Result)[] steps
     )
@@ -641,7 +786,8 @@ public class RecoveryTailWalkTests
             string[] processed,
             IReadOnlyDictionary<string, IReadOnlySet<DateOnly>> storedDates = null,
             string[] unstoredBeforeWalk = null,
-            bool trackEnqueue = false
+            bool trackEnqueue = false,
+            bool? earlierBookCleared = null
         )
         {
             var entries = steps
@@ -684,7 +830,8 @@ public class RecoveryTailWalkTests
                         EnqueuedReplays.AddRange(toPersist.Select(e => e.AccessionNumber));
                         return Task.CompletedTask;
                     }
-                    : null
+                    : null,
+                earlierBookCleared is { } cleared ? (_, _, _, _) => Task.FromResult(cleared) : null
             );
         }
     }

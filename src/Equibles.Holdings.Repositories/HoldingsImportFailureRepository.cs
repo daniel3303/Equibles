@@ -63,7 +63,8 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         );
     }
 
-    public Task Record(
+    // Return the version written by this statement. A separate read could observe a concurrent rescan.
+    public async Task<DateTime> Record(
         string accession,
         string cik,
         DateOnly filed,
@@ -73,39 +74,42 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
     )
     {
         var (tier0, tier1, tier2, tier3) = BackoffTierSeconds(cik);
-        return DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            INSERT INTO "HoldingsImportFailure"
-              ("AccessionNumber", "Cik", "FilingDate", "ReportDate", "Reason", "Attempts",
-               "FirstFailedAt", "LastAttemptAt", "NextAttemptAt", "ResolvedAt")
-            VALUES ({accession}, {cik}, {filed}, {reportDate}, {(int)reason}, 1,
-                    clock_timestamp(), clock_timestamp(), clock_timestamp(), NULL)
-            ON CONFLICT ("AccessionNumber") DO UPDATE SET
-              "Reason" = EXCLUDED."Reason",
-              "ReportDate" = COALESCE(EXCLUDED."ReportDate", "HoldingsImportFailure"."ReportDate"),
-              "Attempts" = "HoldingsImportFailure"."Attempts" + 1,
-              "FirstFailedAt" = CASE
-                WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN clock_timestamp()
-                ELSE "HoldingsImportFailure"."FirstFailedAt"
-              END,
-              "LastAttemptAt" = clock_timestamp(),
-              "NextAttemptAt" = CASE
-                WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN
-                  clock_timestamp() + make_interval(secs => {tier0})
-                ELSE GREATEST(
-                  "HoldingsImportFailure"."NextAttemptAt",
-                  clock_timestamp() + CASE
-                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '30 days' THEN make_interval(secs => {tier3})
-                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '7 days' THEN make_interval(secs => {tier2})
-                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '24 hours' THEN make_interval(secs => {tier1})
-                    ELSE make_interval(secs => {tier0})
-                  END
-                )
-              END,
-              "ResolvedAt" = NULL
-            """,
-            cancellationToken
-        );
+        var versions = await DbContext
+            .Database.SqlQuery<DateTime>(
+                $"""
+                INSERT INTO "HoldingsImportFailure"
+                  ("AccessionNumber", "Cik", "FilingDate", "ReportDate", "Reason", "Attempts",
+                   "FirstFailedAt", "LastAttemptAt", "NextAttemptAt", "ResolvedAt")
+                VALUES ({accession}, {cik}, {filed}, {reportDate}, {(int)reason}, 1,
+                        clock_timestamp(), clock_timestamp(), clock_timestamp(), NULL)
+                ON CONFLICT ("AccessionNumber") DO UPDATE SET
+                  "Reason" = EXCLUDED."Reason",
+                  "ReportDate" = COALESCE(EXCLUDED."ReportDate", "HoldingsImportFailure"."ReportDate"),
+                  "Attempts" = "HoldingsImportFailure"."Attempts" + 1,
+                  "FirstFailedAt" = CASE
+                    WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN clock_timestamp()
+                    ELSE "HoldingsImportFailure"."FirstFailedAt"
+                  END,
+                  "LastAttemptAt" = clock_timestamp(),
+                  "NextAttemptAt" = CASE
+                    WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN
+                      clock_timestamp() + make_interval(secs => {tier0})
+                    ELSE GREATEST(
+                      "HoldingsImportFailure"."NextAttemptAt",
+                      clock_timestamp() + CASE
+                        WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '30 days' THEN make_interval(secs => {tier3})
+                        WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '7 days' THEN make_interval(secs => {tier2})
+                        WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '24 hours' THEN make_interval(secs => {tier1})
+                        ELSE make_interval(secs => {tier0})
+                      END
+                    )
+                  END,
+                  "ResolvedAt" = NULL
+                RETURNING "LastAttemptAt" AS "Value"
+                """
+            )
+            .ToListAsync(cancellationToken);
+        return versions.Single();
     }
 
     // Reasons that close a row without a holdings write; any other reason on a resolved row means
@@ -116,6 +120,7 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         (int)HoldingsImportFailureReason.NoTrackedPositions,
         (int)HoldingsImportFailureReason.ConfidentialTreatment,
         (int)HoldingsImportFailureReason.OutsideHistoryWindow,
+        (int)HoldingsImportFailureReason.SupersededByRestatement,
     ];
 
     /// <summary>
