@@ -110,10 +110,11 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
     }
 
     /// <summary>A database that cannot answer for one hash, and names the given ones in a batch.</summary>
-    private sealed class FailingQueueChecker(params string[] named) : IBlobReferenceChecker
+    private sealed class FailingQueueChecker(Exception failure, params string[] named)
+        : IBlobReferenceChecker
     {
         public Task<bool> IsReferenced(string contentHash, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("The database did not answer.");
+            throw failure;
 
         public Task<IReadOnlySet<string>> GetReferenced(
             IReadOnlyCollection<string> contentHashes,
@@ -225,6 +226,12 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         SaveState(
             new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
         );
+
+    // A lookup that times out cancels itself while the worker keeps running.
+    private static Exception LookupFailure(bool timesOut) =>
+        timesOut
+            ? new TaskCanceledException("The lookup timed out.")
+            : new InvalidOperationException("The database did not answer.");
 
     private Task SaveState(BlobSweepState state) =>
         _bucket.Put(
@@ -515,9 +522,14 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
 
     // The bucket expires a trashed blob on its own clock, so the pass that restores what rows
     // name must run even when the deletion queue cannot be worked; the failure is still reported.
-    [Fact]
-    public async Task AQueueThatCannotBeWorked_DoesNotHoldBackTheRestores_AndIsStillReported()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQueueThatCannotBeWorked_DoesNotHoldBackTheRestores_AndIsStillReported(
+        bool timesOut
+    )
     {
+        var failure = LookupFailure(timesOut);
         var named = Seed("ee");
         var queued = Seed("ef");
         await _bucket.Trash(named);
@@ -528,14 +540,14 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
             new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
         );
         await using var provider = CreateServices(
-            new FailingQueueChecker(BucketBlobSweep.HashOf(named))
+            new FailingQueueChecker(failure, BucketBlobSweep.HashOf(named))
         );
 
         var sweep = () => CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
 
         (await sweep.Should().ThrowAsync<InvalidOperationException>())
-            .WithInnerException<InvalidOperationException>()
-            .WithMessage("The database did not answer.");
+            .Which.InnerException.Should()
+            .BeSameAs(failure);
         _bucket.IsLive(named).Should().BeTrue();
         _bucket.IsLive(queued).Should().BeTrue();
         (await QueueRows()).Should().Be(1);
@@ -641,19 +653,19 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         (await QueueRows()).Should().Be(0);
     }
 
-    [Fact]
-    public async Task ARecheckThatFails_RestoresItsBlob_AndDoesNotHoldBackTheRestores()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARecheckThatFails_RestoresItsBlob_AndDoesNotHoldBackTheRestores(bool timesOut)
     {
+        var failure = LookupFailure(timesOut);
         var orphan = Seed("00");
         var named = Seed("ee");
         await _bucket.Trash(named);
         await NextRunReconcilesSlotZero();
         await using var provider = CreateServices(
             new HookedReferenceChecker(
-                onCheck: () =>
-                    _bucket.IsTrashed(orphan)
-                        ? throw new InvalidOperationException("The database did not answer.")
-                        : Task.CompletedTask,
+                onCheck: () => _bucket.IsTrashed(orphan) ? throw failure : Task.CompletedTask,
                 named: BucketBlobSweep.HashOf(named)
             )
         );
@@ -662,11 +674,43 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
             CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(CancellationToken.None);
 
         (await sweep.Should().ThrowAsync<InvalidOperationException>())
-            .WithInnerException<InvalidOperationException>()
-            .WithMessage("The database did not answer.");
+            .Which.InnerException.Should()
+            .BeSameAs(failure);
         _bucket.IsLive(orphan).Should().BeTrue();
         _bucket.IsLive(named).Should().BeTrue();
         (await LoadState()).Run.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AStopDuringTheRecheck_RestoresItsBlob_AndEndsTheRunAtOnce()
+    {
+        var orphan = Seed("00");
+        var named = Seed("ee");
+        await _bucket.Trash(named);
+        await NextRunReconcilesSlotZero();
+        using var shutdown = new CancellationTokenSource();
+        await using var provider = CreateServices(
+            new HookedReferenceChecker(
+                onCheck: () =>
+                {
+                    if (_bucket.IsTrashed(orphan))
+                    {
+                        shutdown.Cancel();
+                    }
+
+                    shutdown.Token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                },
+                named: BucketBlobSweep.HashOf(named)
+            )
+        );
+
+        var sweep = () => CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(shutdown.Token);
+
+        await sweep.Should().ThrowAsync<OperationCanceledException>();
+        _bucket.IsLive(orphan).Should().BeTrue();
+        _bucket.IsTrashed(named).Should().BeTrue();
+        (await LoadState()).Run.Should().NotBeNull();
     }
 
     [Fact]
@@ -689,8 +733,9 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         var sweep = () =>
             CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(CancellationToken.None);
 
-        (await sweep.Should().ThrowAsync<InvalidOperationException>())
-            .WithInnerException<ObjectDisposedException>();
+        (
+            await sweep.Should().ThrowAsync<InvalidOperationException>()
+        ).WithInnerException<ObjectDisposedException>();
         _bucket.IsLive(orphan).Should().BeTrue();
         _bucket.IsLive(named).Should().BeTrue();
         (await LoadState()).Run.Should().BeNull();

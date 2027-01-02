@@ -623,6 +623,42 @@ public class BlobDeletionSweepWorkerTests : ParadeDbMcpTestBase
         }
     }
 
+    // Slot 0 reconciles shard 0x00, so the purge, the queue and the reconciliation all run over it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SweepOnce_TrashedBlobWithADeletionInGrace_IsNeverRestored(bool pastRetention)
+    {
+        var root = NewRoot();
+        try
+        {
+            var trashed = WriteAgedTrash(root, "00");
+            if (!pastRetention)
+            {
+                System.IO.File.SetLastWriteTimeUtc(trashed, DateTime.UtcNow);
+            }
+
+            DbContext.Add(Queued(BlobPath("00"), InGrace));
+            await DbContext.SaveChangesAsync();
+            NextRunReconcilesSlotZero(root);
+            await using var provider = CreateServices();
+
+            var (_, _, restored) = await CreateWorker(provider, root)
+                .SweepOnce(CancellationToken.None);
+
+            restored.Should().Be(0);
+            var live = Path.Combine(root, BlobPath("00").Replace('/', Path.DirectorySeparatorChar));
+            System.IO.File.Exists(live).Should().BeFalse();
+            System.IO.File.Exists(trashed).Should().Be(!pastRetention);
+            await using var verify = Fixture.CreateDbContext();
+            (await verify.Set<PendingBlobDeletion>().CountAsync()).Should().Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     // The delete commits while the re-check reads the live rows, so only a read of the queue
     // that comes after it sees the entry.
     [Theory]

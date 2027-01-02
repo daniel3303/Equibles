@@ -128,14 +128,9 @@ internal partial class BucketBlobSweep
         Exception queueFailure = null;
         try
         {
-            (queued, restored) = await SweepQueue(
-                dbContext,
-                guard,
-                graceCutoff,
-                cancellationToken
-            );
+            (queued, restored) = await SweepQueue(dbContext, guard, graceCutoff, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
         {
             // The listing below is what restores a trashed blob a row names, and the bucket
             // expires trashed blobs on its own clock: a queue that cannot be worked must not
@@ -403,7 +398,7 @@ internal partial class BucketBlobSweep
                 cancellationToken
             );
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
         {
             NoteUndecided(ex);
             return (0, restored);
@@ -442,12 +437,17 @@ internal partial class BucketBlobSweep
         {
             return await guard.IsProtected(hash, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
         {
             NoteUndecided(ex);
             return true;
         }
     }
+
+    // A lookup that times out also throws OperationCanceledException; only the sweep's own stop
+    // may end the restores early.
+    private static bool IsShutdown(Exception ex, CancellationToken cancellationToken) =>
+        ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
 
     private void NoteUndecided(Exception ex)
     {
