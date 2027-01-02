@@ -55,13 +55,13 @@ public static class FundSeriesNames
         if (requested.Count == 0)
             return new Dictionary<HolderSecurityKey, string>();
 
-        var issuerIds = requested.Select(key => key.IssuerId).Distinct().ToArray();
+        var issuerIds = requested.Select(key => (Guid?)key.IssuerId).Distinct().ToArray();
         var tickers = requested.Select(key => key.ListedTicker).Distinct().ToArray();
         var series = await fundSeriesRepository
             .GetAll()
             .Where(fund =>
                 fund.EquityIssuerId != null
-                && issuerIds.Contains(fund.EquityIssuerId.Value)
+                && issuerIds.Contains(fund.EquityIssuerId)
                 && (
                     fund.ClassTickers.Any(ticker => tickers.Contains(ticker))
                     || fund.ClassTickers.Count == 0 && fund.SeriesId != ""
@@ -70,7 +70,7 @@ public static class FundSeriesNames
             .Select(fund => new
             {
                 fund.Id,
-                IssuerId = fund.EquityIssuerId.Value,
+                IssuerId = fund.EquityIssuerId ?? Guid.Empty,
                 IssuerCik = fund.Issuer.Cik,
                 fund.RegistrantCik,
                 fund.SeriesId,

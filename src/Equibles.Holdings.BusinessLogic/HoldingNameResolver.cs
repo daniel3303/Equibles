@@ -105,7 +105,12 @@ public sealed class HoldingNameResolver(
                 && ownerIds.Contains(listing.Security.EquityIssuerId)
                 && tickers.Contains(listing.Ticker)
             )
-            .Select(listing => new { listing.Id, listing.Ticker, listing.Security.EquityIssuerId })
+            .Select(listing => new
+            {
+                listing.Id,
+                listing.Ticker,
+                listing.Security.EquityIssuerId,
+            })
             .ToListAsync(cancellationToken);
         var listingIds = listings
             .GroupBy(listing => new HolderSecurityKey(listing.EquityIssuerId, listing.Ticker))
