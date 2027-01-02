@@ -296,6 +296,66 @@ public class Filing13FSubmissionParserTests
     }
 
     [Fact]
+    public void DeclaredZeroPlaceholderRestatement_MarksTheCompleteSubmissionVerified()
+    {
+        var source = File.ReadAllText(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Holdings",
+                "13f-zero-restatement-submission.txt"
+            )
+        );
+        source = source.Replace("<tableEntryTotal>1", "<tableEntryTotal>0");
+        var entry = new EdgarDailyIndexEntry
+        {
+            Cik = "1729347",
+            AccessionNumber = "0001999371-26-020307",
+            DateFiled = new DateOnly(2026, 9, 10),
+            FormType = "13F-HR/A",
+        };
+
+        var filing = Filing13FSubmissionParser.Parse(source, entry, new())?.Filing;
+
+        filing.Should().NotBeNull();
+        filing.CompleteSubmissionVerified.Should().BeTrue();
+        filing.TableEntryTotal.Should().Be(0);
+        filing.Holdings.Should().ContainSingle();
+        filing.Holdings[0].Cusip.Should().Be("000000000");
+    }
+
+    [Theory]
+    [InlineData("<cusip>000000000</cusip>", "<cusip>123456789</cusip>")]
+    [InlineData("<cusip>000000000</cusip>", "<cusip>AAAAAAAAA</cusip>")]
+    [InlineData("<sshPrnamt>0", "<sshPrnamt>1")]
+    public void DeclaredZeroWithUnsafeRows_IsNotAcceptedAsACompleteSubmission(
+        string oldValue,
+        string newValue
+    )
+    {
+        var source = File.ReadAllText(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Holdings",
+                "13f-zero-restatement-submission.txt"
+            )
+        );
+        source = source
+            .Replace("<tableEntryTotal>1", "<tableEntryTotal>0")
+            .Replace(oldValue, newValue);
+        var entry = new EdgarDailyIndexEntry
+        {
+            Cik = "1729347",
+            AccessionNumber = "0001999371-26-020307",
+            DateFiled = new DateOnly(2026, 9, 10),
+            FormType = "13F-HR/A",
+        };
+
+        Filing13FSubmissionParser.Parse(source, entry, new())?.Filing.Should().BeNull();
+    }
+
+    [Fact]
     public void RecordedInconsistentSecSubmission_RetainsArtifactNamesWithoutAcceptingItsTotals()
     {
         var source = File.ReadAllText(

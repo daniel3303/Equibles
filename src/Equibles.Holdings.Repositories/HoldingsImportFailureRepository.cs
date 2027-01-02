@@ -116,6 +116,7 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         (int)HoldingsImportFailureReason.NoTrackedPositions,
         (int)HoldingsImportFailureReason.ConfidentialTreatment,
         (int)HoldingsImportFailureReason.OutsideHistoryWindow,
+        (int)HoldingsImportFailureReason.SupersededByRestatement,
     ];
 
     /// <summary>

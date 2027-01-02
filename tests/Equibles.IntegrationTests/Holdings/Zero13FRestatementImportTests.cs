@@ -288,6 +288,131 @@ public class Zero13FRestatementImportTests(ParadeDbFixture fixture) : IAsyncLife
     }
 
     [Fact]
+    public async Task DeclaredZeroPlaceholderRestatement_ClearsThePriorBookAndWritesAnEmptyRollup()
+    {
+        var source = System
+            .Text.Encoding.UTF8.GetString(Source())
+            .Replace("<tableEntryTotal>1", "<tableEntryTotal>0");
+        var filing = Filing13FSubmissionParser.Parse(source, Entry, new()).Filing;
+        filing.CompleteSubmissionVerified.Should().BeTrue();
+        filing.TableEntryTotal.Should().Be(0);
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "ZERO",
+            Name: "Example equity",
+            Cik: "12345",
+            Cusip: "123456789"
+        );
+        var holder = new InstitutionalHolder { Cik = Entry.Cik, Name = "Restating manager" };
+        using (var seed = Context())
+        {
+            seed.Add(stock);
+            seed.Add(holder);
+            seed.Add(Position(stock, holder, Quarter, FilingType.Form13F, "ORIGINAL"));
+            seed.Add(
+                new InstitutionalFiling
+                {
+                    AccessionNumber = "ORIGINAL",
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = Quarter,
+                    FilingDate = new DateOnly(2026, 8, 13),
+                    PositionCount = 1,
+                    TotalValue = 500,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        (await Importer(Scopes()).ImportZeroRestatement(filing, Previous, CancellationToken.None))
+            .IsComplete.Should()
+            .BeTrue();
+
+        using var verify = Context();
+        (await verify.Set<InstitutionalHolding>().AnyAsync()).Should().BeFalse();
+        var stored = await verify
+            .Set<InstitutionalFiling>()
+            .SingleAsync(f => f.AccessionNumber == Entry.AccessionNumber);
+        stored.PositionCount.Should().Be(0);
+        stored.TotalValue.Should().Be(0);
+        stored.DeclaredPositionCount.Should().Be(0);
+        stored.DeclaredTotalValue.Should().Be(0);
+        (await verify.Set<InstitutionalFiling>().AnyAsync(f => f.AccessionNumber == "ORIGINAL"))
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleZeroRestatement_DoesNotEraseAStrictlyLaterFiling(
+        bool enforceLatePositions
+    )
+    {
+        var filing = Filing13FSubmissionParser
+            .Parse(System.Text.Encoding.UTF8.GetString(Source()), Entry, new())
+            .Filing;
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "ZERO",
+            Name: "Example equity",
+            Cik: "12345",
+            Cusip: "123456789"
+        );
+        var holder = new InstitutionalHolder { Cik = Entry.Cik, Name = "Restating manager" };
+        var later = Position(stock, holder, Quarter, FilingType.Form13F, "LATER");
+        later.FilingDate = Entry.DateFiled.AddDays(1);
+        later.Shares = 20;
+        later.Value = 1000;
+        using (var seed = Context())
+        {
+            seed.Add(stock);
+            seed.Add(holder);
+            seed.Add(later);
+            seed.Add(
+                new InstitutionalFiling
+                {
+                    AccessionNumber = "LATER",
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = Quarter,
+                    FilingDate = later.FilingDate,
+                    IsAmendment = true,
+                    FilingType = FilingType.Form13F,
+                    PositionCount = 1,
+                    TotalValue = 1000,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        var prices = Substitute.For<IStockPriceProvider>();
+        prices
+            .GetClosingPrices(
+                Arg.Any<IEnumerable<(Guid, string, DateOnly)>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromResult(new Dictionary<(Guid, string, DateOnly), decimal>()));
+        var importer = new HoldingsImportService(
+            Scopes(),
+            NullLogger<HoldingsImportService>.Instance,
+            Options.Create(new WorkerOptions { EnforceLateCusipPositions = enforceLatePositions }),
+            prices,
+            Substitute.For<IBus>()
+        );
+
+        (await importer.ImportZeroRestatement(filing, Previous, CancellationToken.None))
+            .IsComplete.Should()
+            .BeTrue();
+
+        using var verify = Context();
+        var retained = await verify.Set<InstitutionalHolding>().SingleAsync();
+        retained.AccessionNumber.Should().Be("LATER");
+        retained.Shares.Should().Be(20);
+        var rollup = await verify.Set<InstitutionalFiling>().SingleAsync();
+        rollup.AccessionNumber.Should().Be("LATER");
+        rollup.PositionCount.Should().Be(1);
+        rollup.TotalValue.Should().Be(1000);
+    }
+
+    [Fact]
     public async Task FailedSummaryWrite_RollsBackPositionAndManagerDeletion()
     {
         var filing = Filing13FSubmissionParser

@@ -203,9 +203,14 @@ public class HoldingsImportRecoveryService(
             .Select(row => row.AccessionNumber)
             .ToList();
         var resolved = replay.Complete
-            ? pending.Select(row => row.AccessionNumber).ToList()
+            ? pending
+                .Select(row => row.AccessionNumber)
+                .Concat(replay.ClosedWithoutRows.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList()
             : replay
                 .Resolvable.Concat(outOfScopePending)
+                .Concat(replay.ClosedWithoutRows.Keys)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
         // A row closed without storing anything names the source's proof, so a resolved row that
@@ -214,9 +219,12 @@ public class HoldingsImportRecoveryService(
             await failures.Resolve(
                 accession,
                 cancellationToken,
-                startedAt,
+                replay.ClosedWithoutRows.TryGetValue(accession, out var closure)
+                && closure == HoldingsImportFailureReason.SupersededByRestatement
+                    ? DateTime.UtcNow
+                    : startedAt,
                 outOfScope.Contains(accession) ? HoldingsImportFailureReason.OutsideHistoryWindow
-                    : replay.ClosedWithoutRows.TryGetValue(accession, out var closure) ? closure
+                    : replay.ClosedWithoutRows.TryGetValue(accession, out closure) ? closure
                     : null
             );
         // Walk-enqueued StoredReplay obligations were inserted after startedAt, so each settles

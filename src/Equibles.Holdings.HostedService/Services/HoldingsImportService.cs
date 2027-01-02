@@ -1915,9 +1915,13 @@ public partial class HoldingsImportService
         var deleted = 0;
         if (filingType == FilingType.Form13F)
         {
+            // A stale zero restatement must never erase a strictly later filing's rows, even when
+            // late-position enforcement is off or recovery re-applies the restatement out of order.
             if (
-                EnforcesLatePositions
-                && TryParseDateOnly(context.Submissions[accession].FilingDate, out var filed)
+                (
+                    EnforcesLatePositions
+                    || context.ConfirmedZeroRestatement?.AccessionNumber == accession
+                ) && TryParseDateOnly(context.Submissions[accession].FilingDate, out var filed)
             )
                 existing = existing.Where(h =>
                     h.FilingDate < filed
@@ -3419,6 +3423,42 @@ public partial class HoldingsImportService
     {
         // Keep an empty filing as positive evidence that the quarter was reported.
         // This write shares the position deletion's transaction and book lock.
+        // A later filing already owns the book: leave its rows and rollup untouched.
+        if (
+            await dbContext
+                .Set<InstitutionalHolding>()
+                .AnyAsync(
+                    h =>
+                        h.InstitutionalHolderId == holderId
+                        && h.ReportDate == filing.PeriodOfReport
+                        && h.FilingType == FilingType.Form13F
+                        && (
+                            h.FilingDate > filing.FilingDate
+                            || (
+                                h.FilingDate == filing.FilingDate
+                                && string.Compare(h.AccessionNumber, filing.AccessionNumber) > 0
+                            )
+                        ),
+                    cancellationToken
+                )
+            || await dbContext
+                .Set<InstitutionalFiling>()
+                .AnyAsync(
+                    f =>
+                        f.InstitutionalHolderId == holderId
+                        && f.ReportDate == filing.PeriodOfReport
+                        && f.FilingType == FilingType.Form13F
+                        && (
+                            f.FilingDate > filing.FilingDate
+                            || (
+                                f.FilingDate == filing.FilingDate
+                                && string.Compare(f.AccessionNumber, filing.AccessionNumber) > 0
+                            )
+                        ),
+                    cancellationToken
+                )
+        )
+            return;
         await dbContext
             .Set<InstitutionalFiling>()
             .Where(f =>
