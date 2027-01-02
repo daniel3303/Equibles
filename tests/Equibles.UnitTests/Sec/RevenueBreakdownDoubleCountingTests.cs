@@ -364,6 +364,73 @@ public class RevenueBreakdownDoubleCountingTests
     }
 
     [Fact]
+    public void BuildAxisSeries_EqualSegmentsReconcileWithStatedElimination_KeepsBothSegments()
+    {
+        var periods = new[] { new DateOnly(2024, 12, 31), new DateOnly(2025, 12, 31) };
+        var rows = periods
+            .SelectMany(end =>
+                new[]
+                {
+                    Row(Segments, "x:ConsolidatedMember", end, 100),
+                    Row(Segments, "x:MainMember", end, 90, qualified: true),
+                    Row(Segments, "x:EastMember", end, 10, qualified: true),
+                    Row(Segments, "x:WestMember", end, 10, qualified: true),
+                }
+            )
+            .ToList();
+        var adjustments = periods
+            .Select(end =>
+                Row(
+                    RevenueBreakdownCore.ConsolidationItemsAxis,
+                    "us-gaap:IntersegmentEliminationMember",
+                    end,
+                    -10
+                )
+            )
+            .ToList();
+
+        var series = Build(
+            rows,
+            Segments,
+            periods.Select(end => Total(end, 100)).ToList(),
+            adjustments
+        );
+
+        AssertAmounts(series, [100m, 100m], 4);
+        series.Members.Single(m => m.Member == "x:MainMember").Values.Should().Equal(90m, 90m);
+        series.Members.Single(m => m.Member == "x:EastMember").Values.Should().Equal(10m, 10m);
+        series.Members.Single(m => m.Member == "x:WestMember").Values.Should().Equal(10m, 10m);
+        series
+            .Members.Single(m => m.Member == "us-gaap:IntersegmentEliminationMember")
+            .Values.Should()
+            .Equal(-10m, -10m);
+    }
+
+    [Fact]
+    public void BuildAxisSeries_EqualOmissionsDisagreeInAnotherPeriod_KeepsBothMembers()
+    {
+        var periods = new[] { new DateOnly(2024, 12, 31), new DateOnly(2025, 12, 31) };
+        var rows = periods
+            .SelectMany(
+                (end, index) =>
+                    new[]
+                    {
+                        Row(Segments, "x:ConsolidatedMember", end, 100),
+                        Row(Segments, "x:EastMember", end, 40),
+                        Row(Segments, "x:WestMember", end, 40 + index),
+                        Row(Segments, "x:OtherMember", end, 60),
+                    }
+            )
+            .ToList();
+
+        var series = Build(rows, Segments, periods.Select(end => Total(end, 100)).ToList());
+
+        series.Members.Single(m => m.Member == "x:EastMember").Values.Should().Equal(40m, 40m);
+        series.Members.Single(m => m.Member == "x:WestMember").Values.Should().Equal(40m, 41m);
+        series.Members.Single(m => m.Member == "x:OtherMember").Values.Should().Equal(60m, 60m);
+    }
+
+    [Fact]
     public void BuildAxisSeries_AlreadyReconciledCountryPairOrSingleSegment_PreservesMembers()
     {
         var end = new DateOnly(2025, 12, 31);

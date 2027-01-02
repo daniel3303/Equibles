@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 
 public static partial class RevenueBreakdownCore
@@ -50,16 +52,7 @@ public static partial class RevenueBreakdownCore
         {
             var current = columns[span];
             var matches = filings[span].ToList();
-            if (
-                !matches.Exists(match =>
-                    current.Exists(row =>
-                        row.Axis == match.Axis
-                        && row.DocumentIds is [var id]
-                        && id == match.Document
-                        && match.Overlaps.Contains(XbrlMemberNames.Fold(row.Member))
-                    )
-                )
-            )
+            if (!matches.Exists(match => MatchesFilingEvidence(current, match)))
             {
                 continue;
             }
@@ -92,6 +85,28 @@ public static partial class RevenueBreakdownCore
         }
 
         return changed ? columns.Values.SelectMany(rows => rows).ToList() : selected;
+    }
+
+    private static bool MatchesFilingEvidence(
+        List<DimensionalRevenueRow> current,
+        FilingScheme scheme
+    )
+    {
+        bool IsFromFiling(DimensionalRevenueRow row) =>
+            row.Axis == scheme.Axis && row.DocumentIds is [var id] && id == scheme.Document;
+
+        return current.Exists(row =>
+                IsFromFiling(row) && scheme.Overlaps.Contains(XbrlMemberNames.Fold(row.Member))
+            )
+            // The arithmetic subtotal filter can have removed the total already. In that case
+            // the same complete set of operating segments still needs its stated adjustments.
+            || (
+                scheme.AddedAdjustmentCount > 0
+                && current.Count == scheme.Rows.Count - scheme.AddedAdjustmentCount
+                && current.All(row =>
+                    IsFromFiling(row) && scheme.Rows.Take(current.Count).Contains(row)
+                )
+            );
     }
 
     private static IEnumerable<FilingScheme> ResolveFiling(
@@ -139,7 +154,7 @@ public static partial class RevenueBreakdownCore
             .Where(
                 (rows, i) =>
                     rows.Count < columns[i].Rows.Count
-                    && ReconcileFiling(rows, columns[i].Parent, totals) == null
+                    && ReconcileFiling(rows, columns[i].Parent, totals, aliases) == null
             )
             .Any();
         var subtotals = needsSubtotalProof ? FilingSubtotals(trimmed) : [];
@@ -148,27 +163,39 @@ public static partial class RevenueBreakdownCore
         {
             var (original, first, parent) = columns[index];
             var before = original.Values.Select(rows => rows[0]).ToList();
-            var reconciled = ReconcileFiling(before, parent, totals, allowPartition: false);
+            var reconciled = ReconcileFiling(before, parent, totals);
             if (reconciled != null)
             {
                 yield return Scheme(reconciled, []);
                 continue;
             }
 
+            // Stated adjustments can reconcile two legitimately equal segments.
+            var withoutTotal = WithoutFilingTotal(before, parent);
+            var addedAdjustmentCount = 0;
+            if (!ReferenceEquals(withoutTotal, before))
+            {
+                reconciled = ReconcileFiling(withoutTotal, parent, totals);
+                if (reconciled != null)
+                {
+                    addedAdjustmentCount = reconciled.Count - withoutTotal.Count;
+                }
+            }
+
             var candidates = trimmed[index];
-            reconciled = ReconcileQualifiedBasis(original, aliases, parent, totals);
+            reconciled ??= ReconcileQualifiedBasis(original, aliases, parent, totals);
             if (reconciled == null && candidates.Count >= before.Count)
             {
                 continue;
             }
 
-            reconciled ??= ReconcileFiling(candidates, parent, totals);
+            reconciled ??= ReconcileFiling(candidates, parent, totals, aliases);
             if (reconciled == null && subtotals.Count != 0)
             {
                 candidates = candidates
                     .Where(row => !subtotals.Contains(MemberBasis(row)))
                     .ToList();
-                reconciled = ReconcileFiling(candidates, parent, totals);
+                reconciled = ReconcileFiling(candidates, parent, totals, aliases);
             }
             if (reconciled != null)
             {
@@ -179,11 +206,16 @@ public static partial class RevenueBreakdownCore
                     reconciled,
                     original
                         .Keys.Where(member => !kept.Contains(member))
-                        .ToHashSet(StringComparer.Ordinal)
+                        .ToHashSet(StringComparer.Ordinal),
+                    addedAdjustmentCount
                 );
             }
 
-            FilingScheme Scheme(List<DimensionalRevenueRow> rows, HashSet<string> overlaps) =>
+            FilingScheme Scheme(
+                List<DimensionalRevenueRow> rows,
+                HashSet<string> overlaps,
+                int addedAdjustmentCount = 0
+            ) =>
                 new(
                     first.PeriodStart,
                     first.PeriodEnd,
@@ -192,7 +224,8 @@ public static partial class RevenueBreakdownCore
                     first.FiledDate,
                     first.DocumentIds[0],
                     rows,
-                    overlaps
+                    overlaps,
+                    addedAdjustmentCount
                 );
         }
     }
@@ -296,14 +329,27 @@ public static partial class RevenueBreakdownCore
         var remaining = rows.Where(pair => !removed.Contains(pair.Key))
             .Select(pair => pair.Value[0])
             .ToList();
-        var completeTotals = remaining
-            .Where(row => row.Value == parent.Value && row.ConceptRank == parent.ConceptRank)
-            .ToList();
-        if (completeTotals.Count == 1 && remaining.Count >= 3)
+        return WithoutFilingTotal(remaining, parent);
+    }
+
+    private static List<DimensionalRevenueRow> WithoutFilingTotal(
+        List<DimensionalRevenueRow> rows,
+        ConsolidatedRevenueRow parent
+    )
+    {
+        if (parent == null || rows.Count < 3)
         {
-            remaining.Remove(completeTotals[0]);
+            return rows;
         }
-        return remaining;
+
+        var matches = rows.Where(row =>
+                row.Value == parent.Value && row.ConceptRank == parent.ConceptRank
+            )
+            .Take(2)
+            .ToList();
+        return matches.Count == 1
+            ? rows.Where(row => !ReferenceEquals(row, matches[0])).ToList()
+            : rows;
     }
 
     private static List<DimensionalRevenueRow> ReconcileQualifiedBasis(
@@ -337,9 +383,7 @@ public static partial class RevenueBreakdownCore
             .Values.Select(versions => versions[0])
             .Where(row => row.IsOperatingSegmentsQualified == true)
             .ToList();
-        return qualified.Count < 2
-            ? null
-            : ReconcileFiling(qualified, parent, totals, allowPartition: false);
+        return qualified.Count < 2 ? null : ReconcileFiling(qualified, parent, totals);
     }
 
     private static bool IsStandardMember(string member)
@@ -382,7 +426,7 @@ public static partial class RevenueBreakdownCore
         List<DimensionalRevenueRow> members,
         ConsolidatedRevenueRow parent,
         RevenueBreakdownTotals totals,
-        bool allowPartition = true
+        IReadOnlyList<(string First, string Second)> aliases = null
     )
     {
         if (
@@ -438,14 +482,14 @@ public static partial class RevenueBreakdownCore
             }
         }
 
-        if (!allowPartition || sum <= parent.Value)
+        if (aliases == null || sum <= parent.Value)
         {
             return null;
         }
 
         if (sum < parent.Value * 2m)
         {
-            return ReconcileSharedSchemes(members, sum - parent.Value);
+            return ReconcileSharedSchemes(members, sum - parent.Value, aliases);
         }
 
         var scheme = CollapseOverlappingSchemes(members, [parent.Value], 0m);
@@ -454,7 +498,8 @@ public static partial class RevenueBreakdownCore
 
     private static List<DimensionalRevenueRow> ReconcileSharedSchemes(
         List<DimensionalRevenueRow> members,
-        decimal excess
+        decimal excess,
+        IReadOnlyList<(string First, string Second)> aliases
     )
     {
         if (
@@ -489,6 +534,19 @@ public static partial class RevenueBreakdownCore
             return null;
         }
         var (left, right) = pairs[0];
+        // Exchanging one line for another needs the same proof as any other member alias.
+        if (BitOperations.IsPow2(left) && BitOperations.IsPow2(right))
+        {
+            var first = XbrlMemberNames.Fold(members[BitOperations.TrailingZeroCount(left)].Member);
+            var second = XbrlMemberNames.Fold(
+                members[BitOperations.TrailingZeroCount(right)].Member
+            );
+            if (!aliases.Contains((first, second)) && !aliases.Contains((second, first)))
+            {
+                return null;
+            }
+        }
+
         List<DimensionalRevenueRow> Keep(int omit) =>
             members.Where((_, index) => (omit & (1 << index)) == 0).ToList();
         return new[] { Keep(left), Keep(right) }
@@ -512,6 +570,7 @@ public static partial class RevenueBreakdownCore
         DateOnly Filed,
         Guid Document,
         List<DimensionalRevenueRow> Rows,
-        HashSet<string> Overlaps
+        HashSet<string> Overlaps,
+        int AddedAdjustmentCount
     );
 }
