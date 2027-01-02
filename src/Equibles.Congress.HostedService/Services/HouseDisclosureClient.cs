@@ -99,7 +99,10 @@ public partial class HouseDisclosureClient
                                 filing.DocId,
                                 filing.FilingDate,
                                 txns.Count,
-                                parsed.RejectedSourceRowCount
+                                parsed.RejectedSourceRowCount,
+                                parsed.HasExtractableText
+                                    ? CongressionalFilingVerdict.Parsed
+                                    : CongressionalFilingVerdict.UnreadablePaper
                             )
                         );
                     }
@@ -277,14 +280,7 @@ public partial class HouseDisclosureClient
     private void LogDeterministicVerdict(HouseFiling filing, HousePtrParseResult parsed)
     {
         if (!parsed.HasExtractableText)
-        {
-            _logger.LogInformation(
-                "House PTR PDF {DocId} for {Member} has no text layer (scanned paper filing); recorded with no transactions",
-                filing.DocId,
-                filing.MemberName
-            );
             return;
-        }
 
         if (parsed.RejectedSourceRowCount > 0)
         {
@@ -477,7 +473,7 @@ public partial class HouseDisclosureClient
             transactions,
             rejectedSourceRowCount,
             policySkippedRowCount,
-            HasExtractableText: lines.Count > 0
+            HasExtractableText: !string.IsNullOrWhiteSpace(text)
         );
     }
 
