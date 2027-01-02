@@ -447,6 +447,206 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         context.Add(sale);
     }
 
+    public enum Changed
+    {
+        Class,
+        Ownership,
+        Holder,
+        HolderNote,
+        BalanceNote,
+        NoteText,
+        Signers,
+        Owner,
+    }
+
+    // The plan restores a gift of 113 shares to one holder. Its filing then names another class, holder
+    // or owner for it under the same accession, position, day and numbers.
+    [Theory]
+    [InlineData(Changed.Class)]
+    [InlineData(Changed.Ownership)]
+    [InlineData(Changed.Holder)]
+    [InlineData(Changed.HolderNote)]
+    [InlineData(Changed.BalanceNote)]
+    [InlineData(Changed.NoteText)]
+    [InlineData(Changed.Signers)]
+    [InlineData(Changed.Owner)]
+    public async Task Reread_RestoredTradeOfAnotherHoldingThanPlanned_HoldsTheFamily(
+        Changed changed
+    )
+    {
+        await Ingest(DirectTrades);
+        await Ingest(DirectTradesAmended);
+        await ReturnToOldState(DirectTrades, DirectTradesAmended);
+        var (_, plan) = await DryRun();
+        if (changed == Changed.Owner)
+            await Write(async context =>
+            {
+                var other = new InsiderOwner { OwnerCik = "99", Name = "Another Owner" };
+                context.Add(other);
+                foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+                    row.InsiderOwnerId = other.Id;
+            });
+        else
+            await EditDocument(DirectTrades, root => Change(root, changed));
+        var before = await AllRows();
+
+        (await Run(plan)).FamiliesHeld.Should().Be(1);
+
+        Same(await AllRows(), before);
+        // Shown again as it is now, it goes through.
+        var (report, second) = await DryRun();
+        report.RowsAdded.Should().Be(6);
+        var result = await Run(second);
+        (result.FamiliesHeld, result.Failed, result.RowsAdded).Should().Be((0, 0, 6));
+        (await Run(null)).Total.Should().Be(0);
+
+        static void Change(XElement root, Changed changed)
+        {
+            var gift = root.Element("nonDerivativeTable").Elements().ElementAt(4);
+            var nature = gift.Element("ownershipNature");
+            var note = new XElement("footnoteId", new XAttribute("id", "F2"));
+            if (changed == Changed.Class)
+                gift.Element("securityTitle").Element("value").Value = "Class B Common Stock";
+            else if (changed == Changed.Ownership)
+                nature.Element("directOrIndirectOwnership").Element("value").Value = "D";
+            else if (changed == Changed.Holder)
+                nature.Element("natureOfOwnership").Element("value").Value = "By Spouse";
+            else if (changed == Changed.HolderNote)
+                nature.Element("natureOfOwnership").Add(note);
+            else if (changed == Changed.BalanceNote)
+                gift.Element("postTransactionAmounts")
+                    .Element("sharesOwnedFollowingTransaction")
+                    .Add(note);
+            else if (changed == Changed.NoteText)
+                root.Element("footnotes").Elements().First().Value = "Held by another trust.";
+            else
+                root.Elements("reportingOwner")
+                    .Last()
+                    .AddAfterSelf(
+                        new XElement(
+                            "reportingOwner",
+                            new XElement(
+                                "reportingOwnerId",
+                                new XElement("rptOwnerCik", "0000000099"),
+                                new XElement("rptOwnerName", "Another Owner")
+                            )
+                        )
+                    );
+        }
+    }
+
+    // Another writer changes whose shares a row counts between the reading and the commit.
+    [Theory]
+    [InlineData(DirectTrades, Changed.Class)]
+    [InlineData(DirectTrades, Changed.Holder)]
+    [InlineData(DirectTrades, Changed.HolderNote)]
+    [InlineData(DirectTrades, Changed.BalanceNote)]
+    [InlineData(EarlierReport, Changed.HolderNote)]
+    [InlineData(EarlierReport, Changed.BalanceNote)]
+    [InlineData(EarlierReport, Changed.NoteText)]
+    public async Task Reread_HoldingChangedWhileTheFamilyIsSaved_RollsItBack(
+        string accession,
+        Changed changed
+    )
+    {
+        await Ingest(DirectTrades);
+        await Ingest(DirectTradesAmended);
+        await ReturnToOldState(DirectTrades, DirectTradesAmended);
+        await Write(AddEarlierReport);
+        var (_, plan) = await DryRun();
+        var conflict = new ConflictOnce(() =>
+            Write(async context =>
+            {
+                var row = await context
+                    .Set<InsiderTransaction>()
+                    .SingleAsync(row => row.AccessionNumber == accession);
+                if (changed == Changed.Class)
+                    row.SecurityTitle = "Class B Common Stock";
+                else if (changed == Changed.Holder)
+                    row.NatureOfOwnership = "By Spouse";
+                else if (changed == Changed.HolderNote)
+                    row.OwnershipNatureFootnoteIds = ["F2"];
+                else if (changed == Changed.BalanceNote)
+                    row.BalanceFootnoteIds = ["F2"];
+                else
+                    row.Notes = ["Held by another trust."];
+            })
+        );
+
+        var result = await Run(plan, conflict);
+
+        conflict.Happened.Should().BeTrue();
+        // Each of the two filings due can have its own turn at the family.
+        (result.FamiliesHeld + result.Failed)
+            .Should()
+            .BePositive();
+        result.RowsAdded.Should().Be(0);
+        (await Rows(DirectTrades)).Should().ContainSingle("nothing of the plan was kept");
+        (await Run(plan)).RowsAdded.Should().Be(0, "the plan was made for another holding");
+    }
+
+    [Fact]
+    public async Task Reread_FillsAnUnreadHolderWithoutAPlanAndReplacesAKnownOneWithOne()
+    {
+        await Ingest(Sales);
+        var filed = await AllRows();
+        await ForgetFiledAmounts();
+        await Write(async context =>
+        {
+            foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+            {
+                row.NatureOfOwnership = null;
+                row.OwnershipNatureFootnoteIds = [];
+                row.BalanceFootnoteIds = [];
+                row.Notes = [];
+            }
+        });
+
+        var (report, plan) = await DryRun();
+        (report.FamiliesChanged, plan.Count).Should().Be((0, 0));
+        (await Run(null)).FamiliesHeld.Should().Be(0);
+        Same(await AllRows(), filed);
+
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+        await Write(async context =>
+        {
+            var row = await context
+                .Set<InsiderTransaction>()
+                .FirstAsync(row => row.NatureOfOwnership != null);
+            row.NatureOfOwnership = "By Spouse";
+        });
+        (report, plan) = await DryRun();
+        (report.RowsCorrected, plan.Count).Should().Be((1, 1));
+        (await Run(null)).FamiliesHeld.Should().Be(1);
+        (await Run(plan)).FamiliesHeld.Should().Be(0);
+        Same(await AllRows(), filed);
+    }
+
+    private Task EditDocument(string accession, Action<XElement> edit) =>
+        Write(async context =>
+        {
+            var filing = await context
+                .Set<InsiderFiling>()
+                .Include(filing => filing.Content)
+                    .ThenInclude(content => content.FileContent)
+                .SingleAsync(filing => filing.AccessionNumber == accession);
+            var stored = filing.Content.FileContent;
+            var root = XElement.Parse(
+                System.Text.Encoding.UTF8.GetString(GzipCompressor.Decompress(stored.Bytes))
+            );
+            edit(root);
+            stored.Bytes = GzipCompressor.Compress(
+                System.Text.Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting))
+            );
+        });
+
+    private static void Same(List<InsiderTransaction> rows, List<InsiderTransaction> expected) =>
+        rows.Should()
+            .BeEquivalentTo(
+                expected,
+                options => options.Excluding(row => row.Issuer).Excluding(row => row.InsiderOwner)
+            );
+
     private const string Named = "0001214659-26-014038";
     private const string Right = "0001214659-26-014168";
     private const string Misnaming = "0001214659-26-014514";
@@ -792,14 +992,6 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         result = await Run(null);
         (result.Processed, result.FamiliesHeld, result.Failed).Should().Be((1, 0, 0));
         Same(await AllRows(), filed);
-
-        static void Same(List<InsiderTransaction> rows, List<InsiderTransaction> expected) =>
-            rows.Should()
-                .BeEquivalentTo(
-                    expected,
-                    options =>
-                        options.Excluding(row => row.Issuer).Excluding(row => row.InsiderOwner)
-                );
     }
 
     [Fact]

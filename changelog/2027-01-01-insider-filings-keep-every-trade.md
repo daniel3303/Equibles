@@ -26,7 +26,7 @@
   stated closing of 0 included; a missing amount or a fraction proves nothing. Stored rows gain them in the re-read
   below, and a holding that closes at another balance because of it is listed in the dry run and needs the plan.
 - Restore lost insider trades in the re-read of stored filings (parser version 18), marker-only filings included. It
-  changes the rows of an original and its amendments only when they end exactly as a dry run showed: run
-  `tests/Equibles.InsiderFilingsReplay`, read its report, and give the worker the plan it writes
-  (`Worker:InsiderRepairPlanPath`). Filings whose change is not in the plan stay untouched and wait, and the insider
+  changes the rows of an original and its amendments only when they end exactly as a dry run showed, class, owner,
+  holder and footnotes included: run `tests/Equibles.InsiderFilingsReplay`, read its report, and give the worker the
+  plan it writes (`Worker:InsiderRepairPlanPath`). Filings whose change is not in the plan stay untouched and wait, and the insider
   counts of the quarters they belong to wait with them.

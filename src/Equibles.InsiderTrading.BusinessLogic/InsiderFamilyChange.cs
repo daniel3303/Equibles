@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Equibles.InsiderTrading.Data.Models;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
@@ -69,6 +70,13 @@ internal sealed record InsiderStoredRow(
     decimal? FiledSharesAfter,
     string Claim,
     string RepeatOf,
+    Guid OwnerId,
+    string SecurityTitle,
+    OwnershipNature Ownership,
+    string Nature,
+    string NatureNotes,
+    string BalanceNotes,
+    string NoteTexts,
     bool IsReported,
     bool IsCountedTrade
 )
@@ -91,6 +99,13 @@ internal sealed record InsiderStoredRow(
             row.FiledSharesAfter,
             row.SupersededAccessionNumber,
             row.RepeatOfAccessionNumber,
+            row.InsiderOwnerId,
+            row.SecurityTitle,
+            row.OwnershipNature,
+            row.NatureOfOwnership,
+            List((row.OwnershipNatureFootnoteIds ?? []).Order(StringComparer.Ordinal)),
+            List((row.BalanceFootnoteIds ?? []).Order(StringComparer.Ordinal)),
+            List(row.Notes ?? []),
             // A marker and the "No Securities Owned" row, whatever code it was stored under, stand for
             // a filing that reports nothing.
             row.TransactionCode != TransactionCode.IngestMarker
@@ -107,12 +122,46 @@ internal sealed record InsiderStoredRow(
     /// Everything that decides where the row stands and what it counts for. The effective price is
     /// left out: it is judged against market data that moves between a dry run and the writing pass.
     /// So are the exact amounts, which every row stored before they were kept gains from its document
-    /// (<see cref="FiledAmounts"/>).
+    /// (<see cref="FiledAmounts"/>), and whose shares they are (<see cref="Holding"/>).
     /// </summary>
     public string Identity =>
         FormattableString.Invariant(
             $"{AccessionNumber}|{Position}|{IssuerId:N}|{(int)Table}|{(int)Code}|{Date:yyyy-MM-dd}|{(int)Direction}|{Shares}|{ReportedPrice:0.##########}|{SharesAfter}|{Claim}|{RepeatOf}|{(IsCountedTrade ? 1 : 0)}"
         );
+
+    /// <summary>
+    /// Whose shares the row counts and of which class: the owner, the security, direct or indirect, the
+    /// holder as filed, and the footnotes cited on the holder and the balance with their texts, since
+    /// "See footnote" names a holder in the note alone. A list, as any of it can hold any character.
+    /// </summary>
+    public string Holding =>
+        List([
+            AccessionNumber,
+            Position.ToString(CultureInfo.InvariantCulture),
+            OwnerId.ToString("N"),
+            SecurityTitle,
+            Ownership.ToString(),
+            Nature,
+            NatureNotes,
+            BalanceNotes,
+            NoteTexts,
+        ]);
+
+    /// <summary>
+    /// Whether the row now counts for another holding than it was known to. A holder or footnote that
+    /// was not read before is only filled in, as by every re-read.
+    /// </summary>
+    public bool ContradictsHoldingOf(InsiderStoredRow before) =>
+        before.OwnerId != OwnerId
+        || before.SecurityTitle != SecurityTitle
+        || before.Ownership != Ownership
+        || (!string.IsNullOrEmpty(before.Nature) && before.Nature != Nature)
+        || (before.NatureNotes != NoNotes && before.NatureNotes != NatureNotes)
+        || (before.BalanceNotes != NoNotes && before.BalanceNotes != BalanceNotes);
+
+    private static readonly string NoNotes = List([]);
+
+    private static string List(IEnumerable<string> values) => JsonSerializer.Serialize(values);
 
     /// <summary>The amounts exactly as filed, a missing one left blank.</summary>
     public string FiledAmounts =>

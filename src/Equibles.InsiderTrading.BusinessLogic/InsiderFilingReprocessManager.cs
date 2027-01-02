@@ -802,7 +802,9 @@ public class InsiderFilingReprocessManager
             );
 
         static IEnumerable<string> Identities(IEnumerable<InsiderTransaction> rows) =>
-            rows.Select(row => InsiderStoredRow.Of(row).Identity).Order(StringComparer.Ordinal);
+            rows.Select(InsiderStoredRow.Of)
+                .Select(row => row.Identity + row.Holding)
+                .Order(StringComparer.Ordinal);
     }
 
     /// <summary>
