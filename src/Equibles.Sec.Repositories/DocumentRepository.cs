@@ -8,8 +8,25 @@ namespace Equibles.Sec.Repositories;
 
 public class DocumentRepository : BaseRepository<Document>
 {
+    private readonly IDocumentReadVisibility _visibility;
+
     public DocumentRepository(EquiblesFinancialDbContext dbContext)
-        : base(dbContext) { }
+        : this(dbContext, visibility: null) { }
+
+    public DocumentRepository(
+        EquiblesFinancialDbContext dbContext,
+        IDocumentReadVisibility visibility
+    ) : base(dbContext)
+    {
+        _visibility = visibility;
+    }
+
+    /// <summary>Applies the host's read policy to a document query.</summary>
+    public IQueryable<Document> FilterVisible(IQueryable<Document> documents) =>
+        _visibility == null ? documents : _visibility.Apply(documents);
+
+    public IQueryable<Document> GetVisibleDocuments(bool includeFirstSeen = false) =>
+        FilterVisible(includeFirstSeen ? GetAllIncludingFirstSeen() : GetAll());
 
     public Task<bool> Exists(
         Guid issuerId,
@@ -676,6 +693,18 @@ public class DocumentRepository : BaseRepository<Document>
         Guid id,
         CancellationToken cancellationToken = default
     ) => WithContent(GetAllIncludingFirstSeen(), id, cancellationToken);
+
+    /// <summary>Loads a readable document and its content, or returns null.</summary>
+    public Task<Document> GetVisibleWithContent(
+        Guid id,
+        CancellationToken cancellationToken = default,
+        bool includeFirstSeen = false
+    ) =>
+        _visibility != null
+            ? WithContent(GetVisibleDocuments(includeFirstSeen), id, cancellationToken)
+            : includeFirstSeen
+                ? GetWithContentIncludingFirstSeen(id, cancellationToken)
+                : GetWithContent(id, cancellationToken);
 
     private static async Task<Document> WithContent(
         IQueryable<Document> documents,

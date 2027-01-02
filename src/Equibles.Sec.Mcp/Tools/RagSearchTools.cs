@@ -389,7 +389,7 @@ public class RagSearchTools
                     // Zero matches on a bad ID must not read as "this filing says nothing
                     // about the topic" — tell the caller the ID itself is wrong.
                     var document = await _documentRepository
-                        .GetAllIncludingFirstSeen()
+                        .GetVisibleDocuments(includeFirstSeen: true)
                         .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
                     if (document == null)
                     {

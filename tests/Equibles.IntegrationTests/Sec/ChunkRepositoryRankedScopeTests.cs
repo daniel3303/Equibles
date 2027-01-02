@@ -1,14 +1,22 @@
 using System.Data.Common;
 using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Data;
+using Equibles.Data.Extensions;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data.Models;
+using Equibles.Sec.BusinessLogic.Embeddings;
+using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using NSubstitute;
 using Npgsql;
+using Pgvector;
 using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
@@ -16,6 +24,169 @@ namespace Equibles.IntegrationTests.Sec;
 [Collection(ParadeDbCollection.Name)]
 public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
+    [Fact]
+    public async Task ReadVisibility_FiltersBeforePagination_AndLeavesStoredDocumentsAvailable()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FILR");
+        var first = AddDocument(issuer, new DateOnly(2026, 1, 3));
+        var hidden = AddDocument(issuer, new DateOnly(2026, 1, 2));
+        var last = AddDocument(issuer, new DateOnly(2026, 1, 1));
+        await DbContext.SaveChangesAsync();
+
+        var services = new ServiceCollection()
+            .AddSingleton<EquiblesFinancialDbContext>(DbContext)
+            .AddScoped<IDocumentReadVisibility>(_ => new ExcludeDocument(hidden.Id))
+            .AddRepositoriesFrom(typeof(DocumentRepository).Assembly);
+        await using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
+        var visible = new SecDocumentService(documents, NullLogger<SecDocumentService>());
+        var defaultReader = new SecDocumentService(
+            new DocumentRepository(DbContext),
+            NullLogger<SecDocumentService>()
+        );
+
+        (await visible.GetRecentDocuments(maxItems: 1)).Single().Id.Should().Be(first.Id);
+        (await visible.GetRecentDocuments(maxItems: 1, page: 2)).Single().Id.Should().Be(last.Id);
+        (await defaultReader.GetRecentDocuments(maxItems: 1, page: 2)).Single().Id.Should().Be(hidden.Id);
+        (await visible.CountDocuments()).Should().Be(2);
+        (await documents.GetVisibleWithContent(hidden.Id)).Should().BeNull();
+        (await documents.GetVisibleWithContent(hidden.Id, includeFirstSeen: true)).Should().BeNull();
+        (await documents.GetVisibleWithContent(first.Id)).Id.Should().Be(first.Id);
+        (await documents.GetWithContent(hidden.Id)).Id.Should().Be(hidden.Id);
+        (await documents.GetPendingChunkDocumentIds(archive: false).ToListAsync()).Should().Contain(hidden.Id);
+    }
+
+    [Fact]
+    public async Task ReadVisibility_UnscopedSearchRefills_AndKeepsTopK()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FILL");
+        var hidden = AddDocument(issuer, new DateOnly(2026, 1, 1));
+        for (var index = 0; index < 80; index++)
+            AddChunk(hidden, index, "orbital revenue orbital revenue");
+        var expected = AddChunk(
+            AddDocument(issuer, new DateOnly(2026, 1, 2)),
+            0,
+            "orbital revenue " + string.Join(' ', Enumerable.Repeat("filler", 200))
+        );
+        await DbContext.SaveChangesAsync();
+
+        var capture = new RankCapture();
+        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(capture));
+        var chunks = new ChunkRepository(context, new ExcludeDocument(hidden.Id));
+
+        var result = await chunks.HybridSearch("orbital revenue", 1);
+
+        result.Should().ContainSingle().Which.Id.Should().Be(expected.Id);
+        capture.Scans.Should().HaveCount(2);
+        (await ExplainFirstScan(capture)).Should().Contain("TopKScanExecState");
+        (await chunks.HybridSearch("orbital revenue", 1, documentId: hidden.Id)).Should().BeEmpty();
+        (await chunks.PhraseSearch("orbital revenue", 1, documentId: hidden.Id)).Should().BeEmpty();
+        (await chunks.HybridSearchScopedFallback("orbital revenue", 1, documentId: hidden.Id))
+            .Should().BeEmpty();
+        (await new ChunkRepository(context).HybridSearch("orbital revenue", 1, documentId: hidden.Id))
+            .Should().ContainSingle().Which.DocumentId.Should().Be(hidden.Id);
+    }
+
+    [Fact]
+    public async Task ReadVisibility_ExactVectorSearchFiltersBeforeTakingNearest()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "VCTR");
+        var hidden = AddDocument(issuer, new DateOnly(2026, 1, 2));
+        var visible = AddDocument(issuer, new DateOnly(2026, 1, 1));
+        var nearest = AddChunk(hidden, 0, "nearest passage", ticker: "VCTR");
+        var second = AddChunk(visible, 0, "second passage", ticker: "VCTR");
+        float[] query = [1, 0, 0];
+        DbContext.AddRange(
+            new Embedding { Chunk = nearest, Model = "test", Vector = new Vector(query) },
+            new Embedding { Chunk = second, Model = "test", Vector = new Vector(new float[] { 1, 1, 0 }) }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var embeddings = new EmbeddingRepository(DbContext, new ExcludeDocument(hidden.Id));
+        (await embeddings.SearchSimilarChunks(query, "test", 1)).Should().Equal(second.Id);
+        (await embeddings.SearchSimilarChunks(query, "test", 1, ticker: "VCTR")).Should().Equal(second.Id);
+        (await embeddings.SearchSimilarChunks(query, "test", 1, documentId: hidden.Id)).Should().BeEmpty();
+        (await new EmbeddingRepository(DbContext).SearchSimilarChunks(query, "test", 1))
+            .Should().Equal(nearest.Id);
+    }
+
+    [Fact]
+    public async Task ReadVisibility_CorrectionBetweenRankingAndValidation_DropsTheNewlyHiddenHit()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "AMND");
+        var earliest = new DateOnly(2026, 1, 1);
+        var corrected = AddDocument(issuer, earliest);
+        AddChunk(corrected, 0, "orbital revenue orbital revenue");
+        var expected = AddChunk(AddDocument(issuer, earliest), 0, "orbital revenue");
+        await DbContext.SaveChangesAsync();
+        var correction = new WriteBeforeRead(IsReadByRank, async () =>
+        {
+            await using var writer = Fixture.CreateDbContext();
+            await writer.Set<Document>().Where(document => document.Id == corrected.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1)));
+        });
+        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(correction));
+        var chunks = new ChunkRepository(context, new FiledSince(earliest));
+
+        (await chunks.HybridSearch("orbital revenue", 1)).Should().ContainSingle().Which.Id.Should().Be(expected.Id);
+        correction.Writes.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ReadVisibility_FusionRechecksHitsAlreadyLoadedByBm25()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FUSE");
+        var earliest = new DateOnly(2026, 1, 1);
+        var corrected = AddDocument(issuer, earliest);
+        var keyword = AddChunk(corrected, 0, "orbital revenue orbital revenue");
+        var expected = AddChunk(AddDocument(issuer, earliest), 0, "other material");
+        float[] query = [1, 0, 0];
+        DbContext.Add(new Embedding { Chunk = expected, Model = "test", Vector = new Vector(query) });
+        await DbContext.SaveChangesAsync();
+
+        var correction = new WriteBeforeRead(
+            sql => sql.Contains("<=>", StringComparison.Ordinal),
+            async () =>
+            {
+                await using var writer = Fixture.CreateDbContext();
+                await writer.Set<Document>().Where(document => document.Id == corrected.Id)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1)));
+            }
+        );
+        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(correction));
+        var visibility = new FiledSince(earliest);
+        var embeddings = Substitute.For<IEmbeddingClient>();
+        embeddings.IsEnabled.Returns(true);
+        embeddings.GenerateEmbedding(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(query);
+        var chunks = new ChunkRepository(context, visibility);
+        var searcher = new HybridChunkSearcher(
+            chunks,
+            new EmbeddingRepository(context, visibility),
+            embeddings,
+            Options.Create(new HybridSearchOptions { VectorSource = VectorSource.Table }),
+            Options.Create(new EmbeddingConfig { ModelName = "test" }),
+            NullLogger<HybridChunkSearcher>(),
+            PassageWordCounts.Shipped
+        );
+
+        (await searcher.Search("orbital revenue", 2)).Should().ContainSingle().Which.Id.Should().Be(expected.Id);
+        correction.Writes.Should().Be(1);
+        (await searcher.Search("orbital revenue", 2, documentId: keyword.DocumentId)).Should().BeEmpty();
+    }
+
+    private sealed class ExcludeDocument(Guid id) : IDocumentReadVisibility
+    {
+        public IQueryable<Document> Apply(IQueryable<Document> documents) =>
+            documents.Where(document => document.Id != id);
+    }
+
+    private sealed class FiledSince(DateOnly earliest) : IDocumentReadVisibility
+    {
+        public IQueryable<Document> Apply(IQueryable<Document> documents) =>
+            documents.Where(document => document.ReportingDate >= earliest);
+    }
+
     [Fact]
     public async Task Search_NarrowsOutdatedMatchesInsideTheIndex_UsingTheFilingDateRangeAndTopK()
     {
@@ -346,8 +517,10 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
 
     // The statement budget runs out during the second ranked round; the first round's validated
     // match survives the timeout.
-    [Fact]
-    public async Task Search_BudgetSpentInALaterRound_CarriesTheEarlierRoundsMatches()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Search_BudgetSpentInALaterRound_CarriesTheEarlierRoundsMatches(bool useVisibility)
     {
         var expected = SeedOneDomesticMatchAmongForeignOnes("LATE", 100);
         await DbContext.SaveChangesAsync();
@@ -356,11 +529,18 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
             builder.AddInterceptors(capture)
         );
 
+        var hiddenId = await context.Set<Document>()
+            .Where(document => document.Id != expected.DocumentId)
+            .Select(document => document.Id)
+            .SingleAsync();
+        var chunks = useVisibility
+            ? new ChunkRepository(context, new ExcludeDocument(hiddenId))
+            : new ChunkRepository(context);
         Func<Task> search = () =>
-            new ChunkRepository(context).HybridSearch(
+            chunks.HybridSearch(
                 "orbital revenue",
                 2,
-                ticker: "LATE",
+                ticker: useVisibility ? null : "LATE",
                 commandTimeoutSeconds: 3
             );
 
@@ -372,10 +552,13 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
     // Another session replaces the filing's passages once the index has ranked the old ones and
     // before they are read, so neither the old ids nor the new passages are in that round.
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
     public async Task Search_PassagesReplacedBetweenRankingAndReading_ReturnsTheNewOnes(
-        int maxResults
+        int maxResults,
+        bool useVisibility
     )
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "SWAP");
@@ -394,10 +577,13 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
             builder.AddInterceptors(capture, swap)
         );
 
-        var result = await new ChunkRepository(context).HybridSearch(
+        var chunks = useVisibility
+            ? new ChunkRepository(context, new FiledSince(new DateOnly(2026, 1, 1)))
+            : new ChunkRepository(context);
+        var result = await chunks.HybridSearch(
             "orbital revenue",
             maxResults,
-            ticker: "SWAP"
+            ticker: useVisibility ? null : "SWAP"
         );
 
         swap.Writes.Should().Be(1);

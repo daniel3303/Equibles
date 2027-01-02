@@ -177,8 +177,7 @@ public class SecDocumentService : ISecDocumentService
         var types = DocumentType.GetAll().Where(t => t.DatedByFirstSeen).ToList();
         return types.Count == 0
             ? 0
-            : await _documentRepository
-                .GetByOptionalTicker(ticker, includeFirstSeen: true)
+            : await ReadDocuments(ticker, includeFirstSeen: true)
                 .CountAsync(d => types.Contains(d.DocumentType), cancellationToken);
     }
 
@@ -201,13 +200,18 @@ public class SecDocumentService : ISecDocumentService
         return new SearchScopeCount(matching?.Total ?? 0, matching?.Unindexed ?? 0, unfiltered);
     }
 
+    private IQueryable<Document> ReadDocuments(string ticker, bool includeFirstSeen) =>
+        _documentRepository.FilterVisible(
+            _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen)
+        );
+
     private IQueryable<Document> FilerInWindow(
         string ticker,
         DateTime? startDate,
         DateTime? endDate
     )
     {
-        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen: false);
+        var query = ReadDocuments(ticker, includeFirstSeen: false);
 
         if (startDate.HasValue)
         {
@@ -232,7 +236,7 @@ public class SecDocumentService : ISecDocumentService
         DateTime? endDate
     )
     {
-        var query = _documentRepository.GetByOptionalTicker(ticker, includeFirstSeen: true);
+        var query = ReadDocuments(ticker, includeFirstSeen: true);
 
         if (startDate.HasValue)
         {
