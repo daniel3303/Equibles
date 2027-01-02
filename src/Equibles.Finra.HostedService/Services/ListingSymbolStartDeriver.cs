@@ -42,6 +42,28 @@ public class ListingSymbolStartDeriver
         int? EarlierRows
     );
 
+    /// <summary>The start <see cref="Derive"/> keeps for a listing that is retired, or null.</summary>
+    /// <param name="recorded">The stored starts of <see cref="ListingSymbolStartService.EvidenceSource"/>.</param>
+    public static DerivedStart WhileRetired(
+        IReadOnlyDictionary<(Guid, string), EquityListingSymbolStart> recorded,
+        Guid listingId,
+        string ticker
+    ) =>
+        recorded.GetValueOrDefault((listingId, ticker))
+            is {
+                WithdrawnFrom: not null,
+                EarlierHolderFrom: { } from,
+                EarlierHolderThrough: { } through,
+            } start
+            ? new DerivedStart(
+                new ListingSymbolStartRule.Derivation(
+                    start.StartsOn,
+                    new ListingSymbolStartRule.RowRun(from, through)
+                ),
+                null
+            )
+            : null;
+
     /// <summary>
     /// The starts that cover pages and stored rows support together now. Neither is enough alone: a
     /// cover page shows who stated the symbol but not the last day it traded as theirs, and a gap in the
@@ -112,23 +134,11 @@ public class ListingSymbolStartDeriver
         var retiredWithdrawn = derivable
             .Where(listing => !listing.Active)
             .Select(listing =>
-                recorded.GetValueOrDefault((listing.Id, listing.Ticker))
-                    is {
-                        WithdrawnFrom: not null,
-                        EarlierHolderFrom: { } from,
-                        EarlierHolderThrough: { } through,
-                    } start
-                    ? (Start: start, Run: new ListingSymbolStartRule.RowRun(from, through))
-                    : default
+                (Listing: listing, Start: WhileRetired(recorded, listing.Id, listing.Ticker))
             )
             .Where(entry => entry.Start != null);
-        foreach (var (start, run) in retiredWithdrawn)
-        {
-            derived[(start.EquityListingId, start.Ticker)] = new DerivedStart(
-                new ListingSymbolStartRule.Derivation(start.StartsOn, run),
-                null
-            );
-        }
+        foreach (var (listing, start) in retiredWithdrawn)
+            derived[(listing.Id, listing.Ticker)] = start;
 
         var candidates = derivable
             .Where(listing => listing.Active)

@@ -233,6 +233,25 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("CftcPositionReport");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.CompanySymbolCheck", b =>
+                {
+                    b.Property<DateOnly>("CheckedOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Listings")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("CheckedOn");
+
+                    b.ToTable("CompanySymbolCheck");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityDirectorySnapshotState", b =>
                 {
                     b.Property<string>("Source")
@@ -787,6 +806,113 @@ namespace Equibles.Migrations.Migrations
 
                             t.HasCheckConstraint("CK_EquityListing_Verified", "\"IdentityState\" IN (0, 1) AND (\"IdentityState\" = 0 OR (\"MarketIdentifierCode\" IS NOT NULL AND \"TradingCurrency\" IS NOT NULL AND \"QuoteUnitMultiplier\" IS NOT NULL AND nullif(btrim(\"IdentitySourceUrl\"), '') IS NOT NULL))");
                         });
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCompanySymbolRows", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClosedEquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Dataset")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("FirstOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("LastOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("RowCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Ticker")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClosedEquityListingId");
+
+                    b.HasIndex("EquityListingId", "Ticker");
+
+                    b.ToTable("EquityListingCompanySymbolRows");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCompanySymbolStart", b =>
+                {
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Ticker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("ClosedEquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ConflictingDuplicates")
+                        .HasColumnType("integer");
+
+                    b.PrimitiveCollection<List<string>>("FailsReadCusips")
+                        .HasColumnType("text[]");
+
+                    b.Property<DateOnly?>("FailsSkippedFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("FirstOwnDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("IdenticalDuplicates")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MovedRows")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("OwedBefore")
+                        .HasColumnType("date");
+
+                    b.PrimitiveCollection<List<string>>("ProvenCusips")
+                        .HasColumnType("text[]");
+
+                    b.Property<DateOnly>("QuestionedBefore")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("StartsOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Unresolved")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly?>("WithdrawnFrom")
+                        .HasColumnType("date");
+
+                    b.HasKey("EquityListingId", "Ticker");
+
+                    b.HasIndex("ClosedEquityListingId");
+
+                    b.ToTable("EquityListingCompanySymbolStart");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCusipEvidence", b =>
@@ -12355,6 +12481,42 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Security");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCompanySymbolRows", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "ClosedListing")
+                        .WithMany()
+                        .HasForeignKey("ClosedEquityListingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ClosedListing");
+
+                    b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCompanySymbolStart", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "ClosedListing")
+                        .WithMany()
+                        .HasForeignKey("ClosedEquityListingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ClosedListing");
+
+                    b.Navigation("Listing");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingCusipEvidence", b =>

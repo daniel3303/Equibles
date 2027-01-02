@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Calendars;
 using Equibles.Core.Configuration;
 using Equibles.Data;
 using Equibles.Sec.Repositories;
@@ -21,6 +22,7 @@ public class TickerMapService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<TickerMapService> _logger;
     private readonly bool _reconcilesFundSymbols;
+    private readonly bool _reconcilesCompanySymbols;
 
     public TickerMapService(
         IServiceScopeFactory scopeFactory,
@@ -31,6 +33,7 @@ public class TickerMapService
         _scopeFactory = scopeFactory;
         _logger = logger ?? NullLogger<TickerMapService>.Instance;
         _reconcilesFundSymbols = workerOptions?.Value.ReconcileReusedFundSymbols ?? false;
+        _reconcilesCompanySymbols = workerOptions?.Value.ReconcileReusedCompanySymbols ?? false;
     }
 
     /// <summary>
@@ -250,9 +253,48 @@ public class TickerMapService
         var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
         return new ListingSymbolStarts(
             await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken),
-            await LoadFundStarts(scope, cancellationToken)
+            await LoadFundStarts(scope, cancellationToken),
+            // The imports count a week from its last calendar day, so a start on a day without trading
+            // would admit the closed company's last whole week.
+            (await LoadCompanyStarts(scope, cancellationToken)).Select(start =>
+                (
+                    start.EquityListingId,
+                    start.Ticker,
+                    UsMarketCalendar.NextOrSameTradingDay(start.OwedBefore.GetValueOrDefault())
+                )
+            )
         );
     }
+
+    /// <summary>
+    /// The listings whose fails the import files by each row's own number, since a closed company used
+    /// their symbol before them. None while the setting is off.
+    /// </summary>
+    public async Task<IReadOnlySet<(Guid EquityListingId, string Ticker)>> LoadReusedCompanySymbols(
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_reconcilesCompanySymbols)
+            return new HashSet<(Guid, string)>();
+        using var scope = _scopeFactory.CreateScope();
+        return (await LoadCompanyStarts(scope, cancellationToken))
+            .Select(start => (start.EquityListingId, start.Ticker))
+            .ToHashSet();
+    }
+
+    // Those an enabled refresh has recorded as owing the dates they refuse.
+    private async Task<List<EquityListingCompanySymbolStart>> LoadCompanyStarts(
+        IServiceScope scope,
+        CancellationToken cancellationToken
+    ) =>
+        _reconcilesCompanySymbols
+            ? await scope
+                .ServiceProvider.GetRequiredService<EquityListingRepository>()
+                .GetCompanySymbolStarts()
+                .AsNoTracking()
+                .Where(start => start.OwedBefore != null)
+                .ToListAsync(cancellationToken)
+            : [];
 
     /// <summary>
     /// The fund starts of <see cref="LoadSymbolStarts"/> alone, for the fails-to-deliver import: a

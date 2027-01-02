@@ -4,9 +4,10 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.CommonStocks.Repositories;
 
 /// <summary>
-/// The recorded <see cref="EquityListingSymbolStart"/> and
-/// <see cref="EquityListingFundSymbolStart"/> boundaries, applied to a symbol map built
-/// from today's tickers: on a date before a listing's start, its symbol named another security.
+/// The recorded <see cref="EquityListingSymbolStart"/>,
+/// <see cref="EquityListingFundSymbolStart"/> and <see cref="EquityListingCompanySymbolStart"/>
+/// boundaries, applied to a symbol map built from today's tickers: on a date before a listing's start,
+/// its symbol named another security.
 /// </summary>
 public sealed class ListingSymbolStarts
 {
@@ -14,12 +15,14 @@ public sealed class ListingSymbolStarts
 
     private readonly Dictionary<Guid, (string Ticker, DateOnly StartsOn)[]> _starts;
 
-    /// <summary>Merges both kinds of start; a date must satisfy every one a listing has.</summary>
+    /// <summary>Merges every kind of start; a date must satisfy each one a listing has.</summary>
     /// <param name="starts">Starts resting on another issuer's cover pages.</param>
     /// <param name="fundStarts">Starts resting on a fund listing's own first trading day.</param>
+    /// <param name="companyStarts">Starts resting on a closed company's last number, as they act.</param>
     public ListingSymbolStarts(
         IEnumerable<EquityListingSymbolStart> starts,
-        IEnumerable<EquityListingFundSymbolStart> fundStarts = null
+        IEnumerable<EquityListingFundSymbolStart> fundStarts = null,
+        IEnumerable<(Guid EquityListingId, string Ticker, DateOnly StartsOn)> companyStarts = null
     )
     {
         _starts = starts
@@ -29,6 +32,7 @@ public sealed class ListingSymbolStarts
                     (start.EquityListingId, start.Ticker, start.StartsOn)
                 )
             )
+            .Concat(companyStarts ?? [])
             .Where(start => TickerNormalizer.NormalizeIdentity(start.Ticker) != null)
             .GroupBy(start => start.EquityListingId)
             .ToDictionary(

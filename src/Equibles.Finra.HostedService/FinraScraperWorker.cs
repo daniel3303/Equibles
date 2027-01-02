@@ -27,6 +27,8 @@ public class FinraScraperWorker : BaseScraperWorker
     private static readonly TimeSpan SymbolStartRefreshInterval = TimeSpan.FromHours(24);
     private DateTimeOffset? _symbolStartsRefreshedAt;
 
+    private DateOnly? _companySymbolsCheckedOn;
+
     protected override string WorkerName => "FINRA scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.FinraScraper;
@@ -124,6 +126,8 @@ public class FinraScraperWorker : BaseScraperWorker
         if (!awaitingPublication)
             await RunShortInterestImport(stoppingToken);
         await RunOffExchangeVolumeImport(stoppingToken);
+        // Before the symbol starts are refreshed, so the rows it lists are still there to list.
+        await CheckCompanySymbols(stoppingToken);
         await RefreshListingSymbols(stoppingToken);
         // After the refresh, so the backfill reads the symbol starts and former symbols just recorded.
         await RunRetiredShortVolumeBackfill(stoppingToken);
@@ -198,6 +202,25 @@ public class FinraScraperWorker : BaseScraperWorker
                 var count = await service.Refresh(stoppingToken);
                 Logger.LogInformation("{Count} former symbol spans recorded", count);
             }
+        );
+    }
+
+    // Once a day, and never while polling for a file: it reads the rows of every listing with a reused
+    // symbol. The service keeps other workers and a restarted one to the same check.
+    private async Task CheckCompanySymbols(CancellationToken stoppingToken)
+    {
+        var day = DateOnly.FromDateTime(UtcNow().UtcDateTime);
+        if (_companySymbolsCheckedOn == day)
+            return;
+
+        _companySymbolsCheckedOn = day;
+        // It can write coverage rows, so any legacy partition markers are adopted before it.
+        await EnsureLegacyPartitionsAdopted(stoppingToken);
+        await RefreshAlone(
+            "company symbol starts",
+            "CompanySymbolStarts.Refresh",
+            services =>
+                services.GetRequiredService<ReusedCompanySymbolService>().CheckDaily(stoppingToken)
         );
     }
 

@@ -234,6 +234,35 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(start => start.EquityListingId)
             .OnDelete(DeleteBehavior.Cascade);
+        // The same holds for a company's start and its preview. A closed listing that goes takes neither along.
+        builder.Entity<EquityListingCompanySymbolStart>(start =>
+        {
+            start.Property(row => row.Unresolved).HasConversion<string>().HasMaxLength(32);
+            start
+                .HasOne(row => row.Listing)
+                .WithMany()
+                .HasForeignKey(row => row.EquityListingId)
+                .OnDelete(DeleteBehavior.Cascade);
+            start
+                .HasOne(row => row.ClosedListing)
+                .WithMany()
+                .HasForeignKey(row => row.ClosedEquityListingId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+        builder.Entity<EquityListingCompanySymbolRows>(rows =>
+        {
+            rows.Property(row => row.Dataset).HasConversion<string>().HasMaxLength(32);
+            rows.Property(row => row.Outcome).HasConversion<string>().HasMaxLength(32);
+            rows.HasOne(row => row.Listing)
+                .WithMany()
+                .HasForeignKey(row => row.EquityListingId)
+                .OnDelete(DeleteBehavior.Cascade);
+            rows.HasOne(row => row.ClosedListing)
+                .WithMany()
+                .HasForeignKey(row => row.ClosedEquityListingId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+        builder.Entity<CompanySymbolCheck>();
         builder
             .Entity<EquityListingFormerSymbol>()
             .HasOne(former => former.Listing)

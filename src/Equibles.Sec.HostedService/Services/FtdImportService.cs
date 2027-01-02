@@ -3003,9 +3003,11 @@ public class FtdImportService
         var grouped = new Dictionary<(Guid ListingId, DateOnly Date), FailToDeliver>();
         // The archive goes back years before a fund listed under its symbol: those rows belong to the
         // symbol's earlier user, and only the sweeps that date its numbers read them.
-        var fundStarts = await scope
-            .ServiceProvider.GetRequiredService<TickerMapService>()
-            .LoadFundSymbolStarts(cancellationToken);
+        var tickerMapService = scope.ServiceProvider.GetRequiredService<TickerMapService>();
+        var fundStarts = await tickerMapService.LoadFundSymbolStarts(cancellationToken);
+        // The rows of a symbol a closed company used before are told apart by their numbers instead.
+        var reusedSymbols = await tickerMapService.LoadReusedCompanySymbols(cancellationToken);
+        var reused = new List<(EquityListingReference Listing, FtdRecord Record)>();
 
         var strippedAliases = BuildListedStrippedAliases(tickerMap.Keys, exactOnlyTickers);
         // A ticker can map to an issuer that has no single native US listing - the directory lists it
@@ -3013,6 +3015,15 @@ public class FtdImportService
         // file: nothing of it would be stored, so every cycle would read the same file again.
         var skippedTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var skippedRecords = 0;
+        void Group(EquityListingReference listing, FtdRecord record) =>
+            grouped[(listing.EquityListingId, record.SettlementDate)] = new FailToDeliver
+            {
+                EquityListingId = listing.EquityListingId,
+                ListedTicker = listing.ListedTicker,
+                SettlementDate = record.SettlementDate,
+                Quantity = record.Quantity,
+                Price = record.Price,
+            };
         foreach (var record in records)
         {
             if (
@@ -3031,27 +3042,18 @@ public class FtdImportService
                 continue;
             }
 
-            if (
-                !fundStarts.Admits(
-                    new EquityListingReference(
-                        listingId,
-                        listing.CommonStockId,
-                        listing.ListedTicker
-                    ),
-                    record.SettlementDate
-                )
-            )
+            var reference = new EquityListingReference(
+                listingId,
+                listing.CommonStockId,
+                listing.ListedTicker
+            );
+            if (!fundStarts.Admits(reference, record.SettlementDate))
                 continue;
 
-            var key = (listingId, record.SettlementDate);
-            grouped[key] = new FailToDeliver
-            {
-                EquityListingId = listingId,
-                ListedTicker = listing.ListedTicker,
-                SettlementDate = record.SettlementDate,
-                Quantity = record.Quantity,
-                Price = record.Price,
-            };
+            if (reusedSymbols.Contains((listingId, listing.ListedTicker)))
+                reused.Add((reference, record));
+            else
+                Group(reference, record);
         }
 
         if (skippedTickers.Count > 0)
@@ -3066,6 +3068,15 @@ public class FtdImportService
             // Before the other rows: once they are stored, no import reads this file again.
             await RememberSkippedTickers(scope, skippedTickers, fileName, cancellationToken);
         }
+
+        if (reused.Count > 0)
+            foreach (
+                var (listing, record) in await new CompanySymbolFails(
+                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                    scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+                ).File(reused, cancellationToken)
+            )
+                Group(listing, record);
 
         return await BatchPersister.Persist(grouped.Values, InsertBatchSize, FlushBatch);
     }
@@ -3198,8 +3209,12 @@ public class FtdImportService
                     new FailToDeliver { Quantity = incoming.Quantity, Price = incoming.Price }
             );
         // Reopened files meet rows stored under a listing's former symbol: another security's figures
-        // must not end up under that name.
-        if (_workerOptions.ReconcileReusedFundSymbols)
+        // must not end up under that name. A file is read again for every ticker in it, whichever of the
+        // two settings asked for it.
+        if (
+            _workerOptions.ReconcileReusedFundSymbols
+            || _workerOptions.ReconcileReusedCompanySymbols
+        )
             upsert = upsert.UpdateIf(
                 (existing, incoming) => existing.ListedTicker == incoming.ListedTicker
             );

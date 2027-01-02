@@ -72,9 +72,25 @@ public static class ReusedSymbolClaims
                 CROSS JOIN LATERAL (
                     {UsListingHistory("security.\"EquityIssuerId\"", "fund.\"Ticker\"")}
                 ) AS listing
-                WHERE fund."MarketCountryCode" = 'US' AND fund."IsReferenceListed"
-                  AND {IsInvestmentCompany}
+                WHERE {IsFundListing}
                   AND listing."Backfilled" AND listing."FirstTradedOn" IS NOT NULL
+                """
+            )
+        );
+
+    /// <summary>
+    /// Every listing <see cref="QueryFundFirstTradingDays"/> reads or will read once its price history
+    /// is stored, so another rule can leave them all to the one for funds.
+    /// </summary>
+    public static IQueryable<Guid> QueryFundListingIds(DbContext dbContext) =>
+        dbContext.Database.SqlQuery<Guid>(
+            FormattableStringFactory.Create(
+                $"""
+                SELECT fund."Id" AS "Value"
+                FROM "EquityListing" AS fund
+                JOIN "EquitySecurity" AS security ON security."Id" = fund."EquitySecurityId"
+                JOIN "EquityIssuer" AS issuer ON issuer."Id" = security."EquityIssuerId"
+                WHERE {IsFundListing}
                 """
             )
         );
@@ -96,6 +112,11 @@ public static class ReusedSymbolClaims
 
     private const string IsInvestmentCompany =
         "coalesce(lower(issuer.\"EntityType\") = 'investment', false)";
+
+    // For a query that names the listing "fund" and its issuer "issuer".
+    private const string IsFundListing =
+        "fund.\"MarketCountryCode\" = 'US' AND fund.\"IsReferenceListed\" AND "
+        + IsInvestmentCompany;
 
     private static IQueryable<ReusedSymbolClaim> Query(
         DbContext dbContext,

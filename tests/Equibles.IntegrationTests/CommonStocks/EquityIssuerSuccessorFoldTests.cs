@@ -567,6 +567,58 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.EquityListingId == listing);
 
+    [Fact]
+    public async Task BothListingsHoldACompanyStart_TheSurvivorOwesWhatEitherKept()
+    {
+        var pair = await SeedSplitPair();
+        EquityListingCompanySymbolStart CompanyStart(Guid listing, int from, int before) =>
+            new()
+            {
+                EquityListingId = listing,
+                Ticker = Ticker,
+                StartsOn = Kept(before),
+                ConfirmedAt = DateTime.UtcNow,
+                WithdrawnFrom = Kept(from),
+                FailsSkippedFrom = Kept(from + 1),
+                OwedBefore = Kept(before),
+                FailsReadCusips = ["100000108"],
+            };
+        DbContext.Add(CompanyStart(pair.ShellListing, 5, 20));
+        DbContext.Add(CompanyStart(pair.PredecessorListing, 10, 15));
+        foreach (var listing in new[] { pair.ShellListing, pair.PredecessorListing })
+            DbContext.Add(
+                new EquityListingCompanySymbolRows
+                {
+                    EquityListingId = listing,
+                    Ticker = Ticker,
+                    Dataset = CompanySymbolDataset.ShortInterest,
+                    Outcome = CompanySymbolRowOutcome.NoNumber,
+                    FirstOn = new DateOnly(2024, 6, 3),
+                    LastOn = new DateOnly(2024, 6, 3),
+                    RowCount = 1,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        (await Manager().Merge(Request(pair))).Executed.Should().BeTrue();
+
+        DbContext.ChangeTracker.Clear();
+        var kept = await DbContext
+            .Set<EquityListingCompanySymbolStart>()
+            .AsNoTracking()
+            .SingleAsync();
+        kept.EquityListingId.Should().Be(pair.PredecessorListing);
+        kept.ConfirmedAt.Should().BeNull("the joined listing is judged again");
+        kept.WithdrawnFrom.Should().Be(Kept(5));
+        kept.FailsSkippedFrom.Should().Be(Kept(6));
+        kept.OwedBefore.Should().Be(Kept(20));
+        kept.FailsReadCusips.Should().BeEmpty("the dropped listing's fails join it");
+        (await DbContext.Set<EquityListingCompanySymbolRows>().AsNoTracking().SingleAsync())
+            .EquityListingId.Should()
+            .Be(pair.PredecessorListing);
+    }
+
     private async Task RefreshFundStarts(bool acts)
     {
         await using var db = Fixture.CreateDbContext();

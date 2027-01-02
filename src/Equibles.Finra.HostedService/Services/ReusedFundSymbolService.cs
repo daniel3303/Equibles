@@ -3,7 +3,6 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
-using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Contracts;
 using Equibles.Finra.HostedService.Models;
 using Equibles.Finra.Repositories;
@@ -30,7 +29,7 @@ public class ReusedFundSymbolService
     private readonly FinraImportPartitionRepository _partitions;
     private readonly FinraListingCoverageRepository _coverage;
     private readonly ShortInterestSettlementRepository _settlements;
-    private readonly ListingSymbolStartDeriver _symbolStarts;
+    private readonly DestinationStartsReader _destinations;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ReusedFundSymbolService> _logger;
     private readonly bool _acts;
@@ -55,64 +54,11 @@ public class ReusedFundSymbolService
         _partitions = partitions;
         _coverage = coverage;
         _settlements = settlements;
-        _symbolStarts = symbolStarts;
+        _destinations = new DestinationStartsReader(dbContext, symbolStarts);
         _timeProvider = timeProvider;
         _logger = logger;
         _acts = workerOptions.Value.ReconcileReusedFundSymbols;
-        _datasets =
-        [
-            new EarlySymbolRows<DailyShortVolume>(
-                dbContext,
-                "daily short-volume",
-                nameof(DailyShortVolume.Date),
-                1,
-                (left, right) =>
-                    left.ShortVolume == right.ShortVolume
-                    && left.ShortExemptVolume == right.ShortExemptVolume
-                    && left.TotalVolume == right.TotalVolume
-                    && left.Market == right.Market
-            ),
-            new EarlySymbolRows<ShortInterest>(
-                dbContext,
-                "short-interest",
-                nameof(ShortInterest.SettlementDate),
-                1,
-                (left, right) =>
-                    left.CurrentShortPosition == right.CurrentShortPosition
-                    && left.PreviousShortPosition == right.PreviousShortPosition
-                    && left.ChangeInShortPosition == right.ChangeInShortPosition
-                    && left.AverageDailyVolume == right.AverageDailyVolume
-                    && left.DaysToCover == right.DaysToCover
-                    // Null says the flag was not read when the row was stored, not that it differs.
-                    && (
-                        left.SplitInCycle == null
-                        || right.SplitInCycle == null
-                        || left.SplitInCycle == right.SplitInCycle
-                    ),
-                // The import leaves a row with an extension to the writer that owns its dated evidence,
-                // and could not file it again.
-                row => row.OtcExtensionId == null,
-                settlements.Record
-            ),
-            new EarlySymbolRows<OffExchangeVolume>(
-                dbContext,
-                "weekly off-exchange",
-                nameof(OffExchangeVolume.WeekStartDate),
-                7,
-                (left, right) =>
-                    left.AtsVolume == right.AtsVolume
-                    && left.AtsTradeCount == right.AtsTradeCount
-                    && left.NonAtsOtcVolume == right.NonAtsOtcVolume
-                    && left.NonAtsOtcTradeCount == right.NonAtsOtcTradeCount
-            ),
-            new EarlySymbolRows<FailToDeliver>(
-                dbContext,
-                "fails-to-deliver",
-                nameof(FailToDeliver.SettlementDate),
-                1,
-                (left, right) => left.Quantity == right.Quantity && left.Price == right.Price
-            ),
-        ];
+        _datasets = SymbolRowDatasets.Create(dbContext, settlements);
     }
 
     /// <summary>
@@ -541,84 +487,10 @@ public class ReusedFundSymbolService
             targetListingId,
             earlierSpans,
             targetListingId is { } destination
-                ? await LoadDestinationStarts(destination, start.Ticker, spans, cancellationToken)
+                ? await _destinations.Load(destination, start.Ticker, spans, cancellationToken)
                 : new DestinationStarts()
         );
     }
-
-    // The listing's fund start and its cover-page starts, each as the pass or the refresh that owns it
-    // would find it now.
-    private async Task<DestinationStarts> LoadDestinationStarts(
-        Guid listingId,
-        string ticker,
-        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
-        CancellationToken cancellationToken
-    )
-    {
-        var live = await ReusedSymbolClaims
-            .QueryFundFirstTradingDays(_dbContext)
-            .SingleOrDefaultAsync(
-                day => day.EquityListingId == listingId && day.Ticker == ticker,
-                cancellationToken
-            );
-        var fundStart = await _dbContext
-            .Set<EquityListingFundSymbolStart>()
-            .AsNoTracking()
-            .SingleOrDefaultAsync(
-                row => row.EquityListingId == listingId && row.Ticker == ticker,
-                cancellationToken
-            );
-        if (live?.FirstTradedOn != fundStart?.FirstTradedOn || fundStart is { ConfirmedAt: null })
-            return new DestinationStarts(IsUndecided: true);
-        // The symbol is the same, so the spans are too; a contradicted start refuses nothing.
-        var admitsFrom =
-            fundStart == null || FundSymbolStartRule.IsContradicted(fundStart.StartsOn, spans)
-                ? (DateOnly?)null
-                : fundStart.StartsOn;
-
-        var identity = TickerNormalizer.NormalizeIdentity(ticker);
-        var recorded = (
-            await _dbContext
-                .Set<EquityListingSymbolStart>()
-                .AsNoTracking()
-                .Where(row => row.EquityListingId == listingId)
-                .ToListAsync(cancellationToken)
-        ).ToDictionary(row => (row.EquityListingId, row.Ticker));
-        var derived = await _symbolStarts.Derive(
-            recorded
-                .Where(entry =>
-                    entry.Value.EvidenceSource == ListingSymbolStartService.EvidenceSource
-                )
-                .ToDictionary(),
-            listingId,
-            cancellationToken
-        );
-        DateOnly? undecidedBefore = null;
-        foreach (
-            var key in recorded
-                .Keys.Union(derived.Keys)
-                .Where(key => TickerNormalizer.NormalizeIdentity(key.Item2) == identity)
-        )
-        {
-            var row = recorded.GetValueOrDefault(key);
-            var supported = derived.GetValueOrDefault(key)?.Derivation.StartsOn;
-            // One the next refresh would find unchanged holds, and so does one of another source.
-            if (
-                row != null
-                && (
-                    row.StartsOn == supported
-                    || row.EvidenceSource != ListingSymbolStartService.EvidenceSource
-                )
-            )
-                admitsFrom = Later(admitsFrom, row.StartsOn);
-            else
-                undecidedBefore = Later(Later(undecidedBefore, row?.StartsOn), supported);
-        }
-        return new DestinationStarts(AdmitsFrom: admitsFrom, UndecidedBefore: undecidedBefore);
-    }
-
-    private static DateOnly? Later(DateOnly? left, DateOnly? right) =>
-        left == null || right > left ? right : left;
 
     private async Task<ILookup<string, Guid>> LoadIssuersByCusip(
         IEnumerable<FailToDeliverCusipSpan> spans,
