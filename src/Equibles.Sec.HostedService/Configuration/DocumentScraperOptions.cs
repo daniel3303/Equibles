@@ -8,12 +8,6 @@ public class DocumentScraperOptions
     // and 5/A supersede their originals' transactions in the insider pipeline.
     public List<DocumentType> DocumentTypesToSync { get; set; } = [.. SecForms.SyncedByDefault];
 
-    // Event-driven discovery replaces the legacy sweep that re-fetched every
-    // company's submissions JSON every cycle (>95% of those polls found nothing;
-    // they consumed a third of the shared EDGAR request budget). Kill switch:
-    // false restores the legacy full sweep with no code change.
-    public bool UseEventDrivenDiscovery { get; set; } = true;
-
     // Minimum seconds between "Latest Filings" ATOM feed polls. The feed holds
     // ~100 entries per page and peak dissemination bursts run tens of filings a
     // minute, so the poll interval bounds the realtime layer's blind window.
@@ -81,8 +75,7 @@ public class DocumentScraperOptions
     // Max daily-index days processed per cycle when catching up after downtime.
     public int DailyIndexMaxDaysPerCycle { get; set; } = 7;
 
-    // Minimum minutes between SEC company-directory syncs in event-driven mode.
-    // The legacy sweep synced once per multi-hour cycle; event-driven cycles run
-    // every few seconds, so an unthrottled sync would hammer company_tickers.
+    // Minimum minutes between SEC company-directory syncs. Cycles run every few
+    // seconds, so an unthrottled sync would hammer company_tickers.
     public int CompanySyncIntervalMinutes { get; set; } = 60;
 }

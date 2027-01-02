@@ -32,6 +32,7 @@ namespace Equibles.UnitTests.Sec;
 /// out-of-band). If the catch were mis-scoped the exception would reach the
 /// per-company catch and increment result.Errors.
 /// </summary>
+[Collection(CompanySyncThrottleCollection.Name)]
 public class DocumentScraperUpdateCompanyMetadataErrorIsolationTests
 {
     [Fact]
@@ -69,6 +70,7 @@ public class DocumentScraperUpdateCompanyMetadataErrorIsolationTests
         services.AddSingleton(dbContext);
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
+        services.AddScoped<CompanyFilingSyncStateRepository>();
         services.AddSingleton(Substitute.For<IBus>());
         services.AddScoped<EquityIdentityManager>();
         services.AddScoped<SecRegistrantProfileReader>();
@@ -82,18 +84,21 @@ public class DocumentScraperUpdateCompanyMetadataErrorIsolationTests
             Substitute.For<ILogger<ErrorReporter>>()
         );
 
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        discovery
+            .DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         var scraper = new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            Substitute.For<IFilingDiscoveryService>(),
+            discovery,
             [],
-            Options.Create(
-                new DocumentScraperOptions
-                {
-                    UseEventDrivenDiscovery = false,
-                    DocumentTypesToSync = [],
-                }
-            ),
+            Options.Create(new DocumentScraperOptions { DocumentTypesToSync = [] }),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
             errorReporter
