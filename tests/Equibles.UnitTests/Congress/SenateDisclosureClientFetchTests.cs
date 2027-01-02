@@ -96,14 +96,17 @@ public class SenateDisclosureClientFetchTests
         result.ProcessedFilings.Should().HaveCount(expectedFilingCount);
         if (!alreadyRecorded)
         {
-            result.ProcessedFilings[0].Should().Be(
-                new ProcessedFiling(
-                    PaperReportId,
-                    new DateOnly(2024, 1, 15),
-                    0,
-                    Verdict: CongressionalFilingVerdict.UnreadablePaper
-                )
-            );
+            result
+                .ProcessedFilings[0]
+                .Should()
+                .Be(
+                    new ProcessedFiling(
+                        PaperReportId,
+                        new DateOnly(2024, 1, 15),
+                        0,
+                        Verdict: CongressionalFilingVerdict.UnreadablePaper
+                    )
+                );
         }
 
         session.FetchedUrls.Should().Equal("https://efdsearch.senate.gov/search/report/data/");
@@ -112,7 +115,11 @@ public class SenateDisclosureClientFetchTests
     [Theory]
     [InlineData("/search/view/paper/invalid-id/", "01/15/2024", true)]
     [InlineData("/search/view/paper/" + PaperReportId + "/", "invalid-date", true)]
-    [InlineData("https://example.com/search/view/paper/" + PaperReportId + "/", "01/15/2024", false)]
+    [InlineData(
+        "https://example.com/search/view/paper/" + PaperReportId + "/",
+        "01/15/2024",
+        false
+    )]
     [InlineData("/search/view/ptr/abc123/", "invalid-date", false)]
     public async Task GetRecentTransactions_InvalidSearchMetadata_DoesNotRecordOrFetchReport(
         string url,

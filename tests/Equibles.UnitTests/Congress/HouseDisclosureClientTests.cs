@@ -1002,7 +1002,9 @@ public class HouseDisclosureClientTests
         var handler = new UrlRoutingHandler(
             zipBytes,
             pdfBytes: fixture == null
-                ? BuildTextPdf("ID Owner Asset Transaction Date Notification Amount Cap. Type Date Gains > $200?")
+                ? BuildTextPdf(
+                    "ID Owner Asset Transaction Date Notification Amount Cap. Type Date Gains > $200?"
+                )
                 : await File.ReadAllBytesAsync(FixturePath(fixture))
         );
         using var httpClient = new HttpClient(handler);
@@ -1021,7 +1023,9 @@ public class HouseDisclosureClientTests
         result.Transactions.Should().BeEmpty();
         result.IsComplete.Should().BeTrue();
         var filing = result.ProcessedFilings.Should().ContainSingle().Which;
-        filing.Should().Be(new ProcessedFiling(docId, new DateOnly(year, 2, 1), 0, Verdict: expectedVerdict));
+        filing
+            .Should()
+            .Be(new ProcessedFiling(docId, new DateOnly(year, 2, 1), 0, Verdict: expectedVerdict));
     }
 
     [Fact]
