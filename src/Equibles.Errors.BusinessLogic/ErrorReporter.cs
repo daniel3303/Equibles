@@ -45,13 +45,20 @@ public class ErrorReporter
         // wrapper's "See the inner exception for details". StackTrace: ToString(), which carries the
         // full inner chain (type, message and each inner stack) — StackTrace alone is the outer
         // frames only. This mirrors what GlobalExceptionHandler already records for HTTP requests.
-        return Report(
-            source,
-            context,
-            exception.ToSummaryMessage(),
-            exception.ToString(),
-            requestSummary
-        );
+        string message;
+        string stackTrace;
+        try
+        {
+            message = exception.ToSummaryMessage();
+            stackTrace = exception.ToString();
+        }
+        catch (Exception)
+        {
+            message = "Exception formatting failed (out of memory)";
+            stackTrace = message;
+        }
+
+        return Report(source, context, message, stackTrace, requestSummary);
     }
 
     public async Task Report(
@@ -70,7 +77,14 @@ public class ErrorReporter
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed to report error for {Context}", context);
+            try
+            {
+                _logger.LogDebug(ex, "Failed to report error for {Context}", context);
+            }
+            catch (Exception)
+            {
+                // Logging must not throw out of Report, including under out-of-memory.
+            }
         }
 
         // Surface the error on the live activity feed so it shows up alongside
@@ -100,7 +114,14 @@ public class ErrorReporter
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed to publish ScraperActivity for {Context}", context);
+            try
+            {
+                _logger.LogDebug(ex, "Failed to publish ScraperActivity for {Context}", context);
+            }
+            catch (Exception)
+            {
+                // Logging must not throw out of Report, including under out-of-memory.
+            }
         }
     }
 }
