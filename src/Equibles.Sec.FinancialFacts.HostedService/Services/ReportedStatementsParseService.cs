@@ -202,7 +202,10 @@ public class ReportedStatementsParseService
         if (ownership.Role == FilingRegistrantRole.CoRegistrant)
         {
             var own = RegistrantOwnership.OwnFigures(facts, ownership.Member, issuer.Cik);
-            if (!RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+            if (
+                document.StatedReportingForDate is not { } periodEnd
+                || !RegistrantOwnership.StatesBalanceSheet(own, periodEnd)
+            )
                 return null;
         }
         return new ReportedStatementProjection(claim, registrants.FilerCik, facts);

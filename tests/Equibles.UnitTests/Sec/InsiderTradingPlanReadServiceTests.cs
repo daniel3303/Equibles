@@ -85,6 +85,7 @@ public class InsiderTradingPlanReadServiceTests
             ReportingDate = filedOn,
             ReportingForDate = Quarter,
             XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = XbrlType.InlineIxbrl,
             XbrlContent = envelope,
         };
     }
@@ -136,6 +137,18 @@ public class InsiderTradingPlanReadServiceTests
         karp.ExpirationDate.Should().Be(new DateOnly(2027, 6, 11));
         karp.Shares.Should().Be(7_080_177m);
         karp.Terms.Should().StartWith("On August 27, 2026, Alexander Karp");
+    }
+
+    [Fact]
+    public async Task A_filing_without_a_stated_period_cannot_speak_for_a_quarter()
+    {
+        var report = Report("0001321655-26-000048", new DateOnly(2026, 11, 3), WithEightPlans);
+        report.ReportingForDate = DateOnly.MinValue;
+
+        var stored = await Read(report);
+
+        stored.Should().BeEmpty();
+        InsiderTradingPlanReadService.SelectDue(new[] { report }.AsQueryable()).Should().BeEmpty();
     }
 
     [Fact]

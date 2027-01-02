@@ -180,7 +180,9 @@ internal sealed class ArchivedReportExtraction(
         var documents = new DocumentRepository(dbContext);
         var departed = new EquityIssuerRepository(dbContext).GetDepartedSecFilers();
         var checkpoints = dbContext.Set<FinancialFactsSyncStatus>();
-        var held = documents.GetAll().Where(d => forms.Contains(d.DocumentType));
+        var held = documents.GetAll().Where(d =>
+            forms.Contains(d.DocumentType) && d.ReportingForDate > DateOnly.MinValue
+        );
         return documents
             .GetArchivedDocuments()
             .Where(d =>
@@ -202,11 +204,11 @@ internal sealed class ArchivedReportExtraction(
                         other.EquityIssuerId == d.EquityIssuerId
                         && other.Id != d.Id
                         && other.ReportingForDate
-                            >= d.ReportingForDate.AddYears(
+                            >= d.StatedReportingForDate.Value.AddYears(
                                 -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
                             )
                         && other.ReportingForDate
-                            <= d.ReportingForDate.AddYears(
+                            <= d.StatedReportingForDate.Value.AddYears(
                                 FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
                             )
                     )
@@ -217,11 +219,11 @@ internal sealed class ArchivedReportExtraction(
                         && annualForms.Contains(other.DocumentType)
                         && other.XbrlFactsVersion > 0
                         && other.ReportingForDate
-                            >= d.ReportingForDate.AddYears(
+                            >= d.StatedReportingForDate.Value.AddYears(
                                 -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
                             )
                         && other.ReportingForDate
-                            <= d.ReportingForDate.AddYears(
+                            <= d.StatedReportingForDate.Value.AddYears(
                                 FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
                             )
                     )

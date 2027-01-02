@@ -762,7 +762,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.TenKa
                 )
                 && !coverCounts.Any(f =>
-                    f.EquityIssuerId == d.EquityIssuerId
+                    d.ReportingForDate > DateOnly.MinValue
+                    && f.EquityIssuerId == d.EquityIssuerId
                     && f.PeriodEnd >= d.ReportingForDate
                     && f.PeriodEnd <= d.ReportingDate
                     && f.AccessionNumber == d.AccessionNumber

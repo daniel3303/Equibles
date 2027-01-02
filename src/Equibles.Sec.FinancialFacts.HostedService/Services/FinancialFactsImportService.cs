@@ -1169,7 +1169,7 @@ public class FinancialFactsImportService
             .Select(d => new
             {
                 d.AccessionNumber,
-                Filing = new FilingDocumentContext(d.Id, d.ReportingForDate, d.DocumentType),
+                Filing = new FilingDocumentContext(d.Id, d.StatedReportingForDate, d.DocumentType),
             })
             .ToListAsync(cancellationToken);
         return rows.GroupBy(row => row.AccessionNumber)
@@ -1226,7 +1226,7 @@ public class FinancialFactsImportService
     // independent period anchor. Re-resolve against that exact span; if company FYE metadata is
     // unavailable or stale, a matching annual filing still establishes an FY ending in the
     // document period's calendar year. Comparable prior-year facts in the same accession do not
-    // match ReportingForDate and continue through the ordinary date resolver.
+    // match the stated period and continue through the ordinary date resolver.
     private static (int Year, SecFiscalPeriod Period) ValidateAgainstFilingDocumentPeriod(
         EquityIssuer stock,
         ParsedFact fact,
@@ -1235,9 +1235,9 @@ public class FinancialFactsImportService
     {
         var original = (fact.FiscalYear, fact.FiscalPeriod);
         if (
-            document == null
+            document?.StatedPeriodEnd is not { } periodEnd
             || fact.PeriodType != FactPeriodType.Duration
-            || fact.PeriodEnd != document.ReportingForDate
+            || fact.PeriodEnd != periodEnd
             || fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber is < 350 or > 380
             || !IsAnnualPeriodicForm(document.DocumentType)
         )
@@ -1245,14 +1245,14 @@ public class FinancialFactsImportService
 
         var resolved = FiscalPeriodResolver.Resolve(
             fact.PeriodStart,
-            document.ReportingForDate,
+            periodEnd,
             stock.FiscalYearEndMonth,
             stock.FiscalYearEndDay
         );
         if (resolved is { } validated && validated.Period == SecFiscalPeriod.FullYear)
             return validated;
 
-        return (document.ReportingForDate.Year, SecFiscalPeriod.FullYear);
+        return (periodEnd.Year, SecFiscalPeriod.FullYear);
     }
 
     internal static bool IsAnnualPeriodicForm(DocumentType form) =>
@@ -1570,7 +1570,7 @@ public class FinancialFactsImportService
 
     internal sealed record FilingDocumentContext(
         Guid Id,
-        DateOnly ReportingForDate,
+        DateOnly? StatedPeriodEnd,
         DocumentType DocumentType
     );
 }

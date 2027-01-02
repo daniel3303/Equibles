@@ -1242,6 +1242,41 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         count.Form.Should().Be(DocumentType.TenQ);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_CoverCountWithNoStatedReportPeriod_RequiresItsOwnFiscalPlacement(
+        bool independentlyPlaced
+    )
+    {
+        var document = await SeedChefQuarter(
+            coverCount: true,
+            coverPeriod: independentlyPlaced
+                ? "<xbrli:instant>2026-07-24</xbrli:instant>"
+                : "<xbrli:startDate>2026-07-01</xbrli:startDate><xbrli:endDate>2026-07-24</xbrli:endDate>"
+        );
+        document.DocumentType = DocumentType.TenK;
+        document.ReportingForDate = DateOnly.MinValue;
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var counts = await CoverCounts(document)
+            .Select(f => new { f.PeriodEnd, f.FiscalYear })
+            .ToListAsync();
+        if (independentlyPlaced)
+            counts.Should().ContainSingle().Which.Should().Be(new
+            {
+                PeriodEnd = new DateOnly(2026, 7, 24),
+                FiscalYear = 2026,
+            });
+        else
+            counts.Should().BeEmpty();
+        (await DbContext.Set<FinancialFact>().CountAsync(f => f.DocumentId == document.Id))
+            .Should()
+            .BeGreaterThan(0);
+    }
+
     // After a fiscal-year change only the report states the calendar its period follows, and its cover counts the shares
     // on a day weeks after that period.
     [Fact]
@@ -1626,7 +1661,10 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         return fact;
     }
 
-    private async Task<Document> SeedChefQuarter(bool coverCount = false)
+    private async Task<Document> SeedChefQuarter(
+        bool coverCount = false,
+        string coverPeriod = "<xbrli:instant>2026-07-24</xbrli:instant>"
+    )
     {
         var context = (string id, string period) =>
             $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0001517175</xbrli:identifier></xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>";
@@ -1642,7 +1680,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" "
             + "xmlns:us-gaap=\"http://fasb.org/us-gaap/2025\">"
             + "<body><div style=\"display:none\"><ix:header><ix:resources>"
-            + context("Cover", "<xbrli:instant>2026-07-24</xbrli:instant>")
+            + context("Cover", coverPeriod)
             + "<xbrli:unit id=\"shares\"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>"
             + context("Q2", duration("2026-03-28", "2026-06-26"))
             + context("H1", duration("2025-12-27", "2026-06-26"))

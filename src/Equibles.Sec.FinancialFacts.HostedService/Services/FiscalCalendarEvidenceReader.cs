@@ -107,29 +107,47 @@ public class FiscalCalendarEvidenceReader(
         bool? namesYearsForTheirEnd = null
     )
     {
+        var archivePeriodEnd = archived?.StatedReportingForDate;
+        if (archived != null && archivePeriodEnd == null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new HistoricalFiscalCalendar(
+                [],
+                [],
+                currentMonth: null,
+                currentDay: null,
+                requiresHistoricalEvidence: true
+            );
+        }
+
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var stock = await db.Set<EquityIssuer>()
             .AsNoTracking()
             .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
         var repository = new DocumentRepository(db);
-        var sources = archived == null ? repository.GetLiveDocuments() : repository.GetAll();
-        if (archived != null)
+        var sources = (archived == null ? repository.GetLiveDocuments() : repository.GetAll())
+            .Where(d => d.ReportingForDate > DateOnly.MinValue);
+        if (archivePeriodEnd is { } periodEnd)
         {
-            var from = archived.ReportingForDate.AddYears(-ArchivedEvidenceYearsBefore);
-            var to = archived.ReportingForDate.AddYears(ArchivedEvidenceYearsAfter);
+            var from = periodEnd.AddYears(-ArchivedEvidenceYearsBefore);
+            var to = periodEnd.AddYears(ArchivedEvidenceYearsAfter);
             sources = sources.Where(d => d.ReportingForDate >= from && d.ReportingForDate <= to);
         }
         var annualForms = archived == null ? LiveAnnualForms : ArchivedAnnualForms;
         var annualReports = await sources
             .Where(d => d.EquityIssuerId == stock.Id && annualForms.Contains(d.DocumentType))
-            .Select(d => new { d.ReportingForDate, Fund = d.DocumentType == DocumentType.NCsr })
+            .Select(d => new
+            {
+                PeriodEnd = d.StatedReportingForDate.Value,
+                Fund = d.DocumentType == DocumentType.NCsr,
+            })
             .Distinct()
             .ToListAsync(cancellationToken);
-        var annualDates = annualReports.Select(r => r.ReportingForDate).Distinct().ToList();
+        var annualDates = annualReports.Select(r => r.PeriodEnd).Distinct().ToList();
         var companyAnnualDates = annualReports
             .Where(r => !r.Fund)
-            .Select(r => r.ReportingForDate)
+            .Select(r => r.PeriodEnd)
             .ToHashSet();
         // Live: an archived report can state a year a live one also states, a day apart; its span would change the live
         // calendar's fingerprint and send every report of the issuer back.
@@ -221,15 +239,15 @@ public class FiscalCalendarEvidenceReader(
                 d.EquityIssuerId == stock.Id && evidenceForms.Contains(d.DocumentType)
             );
             var candidates = await reports
-                .Select(d => new { d.Id, d.ReportingForDate })
+                .Select(d => new { d.Id, PeriodEnd = d.StatedReportingForDate.Value })
                 .ToListAsync(cancellationToken);
             var evidenceIds = candidates
                 .Where(d =>
                     !annualPeriods.Any(p =>
-                        d.ReportingForDate >= p.Start && d.ReportingForDate <= p.End
+                        d.PeriodEnd >= p.Start && d.PeriodEnd <= p.End
                     )
                 )
-                .OrderBy(d => d.ReportingForDate)
+                .OrderBy(d => d.PeriodEnd)
                 .ThenBy(d => d.Id)
                 .Select(d => d.Id)
                 .ToArray();
@@ -280,7 +298,7 @@ public class FiscalCalendarEvidenceReader(
                     }
                     observations.AddRange(
                         evidence.Where(o =>
-                            o.PeriodEnd == document.ReportingForDate
+                            o.PeriodEnd == document.StatedReportingForDate
                             && ciks.Any(cik => SameCik(o.Cik, cik))
                         )
                     );
