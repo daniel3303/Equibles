@@ -57,14 +57,15 @@ public class DocumentScraper : IDocumentScraper
     ];
 
     // When the company directory was last synced from SEC. Static because the
-    // scraper is resolved per cycle and event-driven cycles run every few
-    // seconds — an unthrottled sync would re-fetch company_tickers each time.
+    // scraper is resolved per cycle and cycles run every few seconds — an
+    // unthrottled sync would re-fetch company_tickers each time.
     private static DateTime _lastCompanySyncAtUtc;
 
     // Set only during a cycle; ScrapeDocuments runs one cycle at a time on a scoped instance.
     private CancellationToken _cycleCancellationToken;
 
-    // Event-driven cycles only; legacy full sweeps have no feed to poll.
+    // Set only during a cycle. Tests that invoke per-company methods through
+    // reflection never start a cycle, so this stays null and the guards skip it.
     private FreshFilingPreemption _preemption;
 
     // Deeper than the latest-filings feed walk reaches across a weekend, so a fresh pass reads every
@@ -140,46 +141,30 @@ public class DocumentScraper : IDocumentScraper
 
             var companiesUntracked = await GetAllCompaniesWithNoTracking();
 
-            if (_options.UseEventDrivenDiscovery)
-            {
-                _archiveSignal?.BeginDiscovery();
-                var (discovered, reconciliation) = await SelectEventDrivenTargets(
-                    companiesUntracked,
-                    cancellationToken
-                );
-                _preemption = new FreshFilingPreemption(
-                    () =>
-                        _filingDiscoveryService.DiscoverCompaniesFromRecentFeed(
-                            companiesUntracked,
-                            cancellationToken
-                        ),
-                    company => ProcessTarget(company, stampSyncState: true, result),
-                    company => ProcessFreshTarget(company, result),
-                    cancellationToken,
-                    _archiveSignal
-                );
-                await ProcessPreemptingReconciliation(
-                    discovered,
-                    reconciliation,
-                    _preemption,
-                    cancellationToken
-                );
-                if (DepartedFilerPassesDue())
-                    await RunDepartedFilerPasses(result, cancellationToken);
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Found {CompanyCount} companies to process for documents",
-                    companiesUntracked.Count
-                );
-                foreach (var company in companiesUntracked)
-                {
-                    if (IsStopping(cancellationToken))
-                        break;
-                    await ProcessTarget(company, stampSyncState: false, result);
-                }
-            }
+            _archiveSignal?.BeginDiscovery();
+            var (discovered, reconciliation) = await SelectEventDrivenTargets(
+                companiesUntracked,
+                cancellationToken
+            );
+            _preemption = new FreshFilingPreemption(
+                () =>
+                    _filingDiscoveryService.DiscoverCompaniesFromRecentFeed(
+                        companiesUntracked,
+                        cancellationToken
+                    ),
+                company => ProcessTarget(company, result),
+                company => ProcessFreshTarget(company, result),
+                cancellationToken,
+                _archiveSignal
+            );
+            await ProcessPreemptingReconciliation(
+                discovered,
+                reconciliation,
+                _preemption,
+                cancellationToken
+            );
+            if (DepartedFilerPassesDue())
+                await RunDepartedFilerPasses(result, cancellationToken);
 
             if (result.DeferredFilings.Count > 0)
                 await RetryDeferredFilings(result, cancellationToken);
@@ -216,7 +201,7 @@ public class DocumentScraper : IDocumentScraper
         return result;
     }
 
-    // Event-driven cycles run every few seconds and ingest filings against the directory already
+    // Cycles run every few seconds and ingest filings against the directory already
     // stored, so a failed sync is reported and retried after a short wait: rethrowing it dropped
     // every cycle's filings, and left the throttle unset so each cycle fetched the directory again.
     // A cancelled scrape is not a failed sync: it propagates to the scrape's own stop handling.
@@ -227,8 +212,7 @@ public class DocumentScraper : IDocumentScraper
             await _companySyncService.SyncCompaniesFromSecApi(cancellationToken);
             _lastCompanySyncAtUtc = UtcNow;
         }
-        catch (Exception ex)
-            when (_options.UseEventDrivenDiscovery && !IsStopping(cancellationToken))
+        catch (Exception ex) when (!IsStopping(cancellationToken))
         {
             _logger.LogError(ex, "Company directory sync failed; filings use the stored directory");
             RecordError(result, "Company directory sync", ex);
@@ -260,15 +244,11 @@ public class DocumentScraper : IDocumentScraper
     private static void AdvanceDepartedPassTurn() =>
         _departedPassTurn = (_departedPassTurn + 1) % 100;
 
-    // Legacy mode syncs every cycle (one multi-hour full sweep per cycle keeps
-    // that cheap); event-driven mode throttles to the configured interval.
     private bool ShouldSyncCompanies() =>
-        !_options.UseEventDrivenDiscovery
-        || UtcNow - _lastCompanySyncAtUtc
-            >= TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
+        UtcNow - _lastCompanySyncAtUtc >= TimeSpan.FromMinutes(_options.CompanySyncIntervalMinutes);
 
     /// <summary>
-    /// The cycle's work list under event-driven discovery: companies flagged by
+    /// The cycle's work list: companies flagged by
     /// the real-time feeds, plus the reconciliation batch — never-synced
     /// companies (fresh onboarding, full historical backfill) and companies
     /// whose last enumeration went stale. Discovery targets come first, and the
@@ -335,19 +315,14 @@ public class DocumentScraper : IDocumentScraper
         await preemption.DrainFullPasses();
     }
 
-    private async Task ProcessTarget(
-        EquityIssuer company,
-        bool stampSyncState,
-        ScrapingResult result
-    )
+    private async Task ProcessTarget(EquityIssuer company, ScrapingResult result)
     {
         using var claim = ClaimFromArchive(company);
         var startedAt = UtcNow;
         if (!await WithoutDepartedPass(() => ProcessCompanyDocumentsWithScope(company, result)))
             return;
 
-        if (stampSyncState)
-            await StampFilingSyncState(company, startedAt);
+        await StampFilingSyncState(company, startedAt);
 
         result.CompaniesProcessed++;
     }

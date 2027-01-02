@@ -33,6 +33,7 @@ namespace Equibles.UnitTests.Sec;
 /// Drives the real orchestration end-to-end (CommonStocks in-memory; no Sec
 /// module, so the pgvector entity is never built).
 /// </summary>
+[Collection(CompanySyncThrottleCollection.Name)]
 public class DocumentScraperDeferredRetryTests
 {
     [Fact]
@@ -100,6 +101,7 @@ public class DocumentScraperDeferredRetryTests
         services.AddSingleton(ctx);
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
+        services.AddScoped<CompanyFilingSyncStateRepository>();
         // DocumentScraper resolves CommonStockManager per scope to persist the
         // SEC-sourced fiscal year-end; IBus is an unrelated ctor
         // dep (SetCusip outbox event) the fiscal-year path never uses.
@@ -115,17 +117,22 @@ public class DocumentScraperDeferredRetryTests
         var provider = services.BuildServiceProvider();
         var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
 
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        discovery
+            .DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         var scraper = new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            Substitute.For<IFilingDiscoveryService>(),
+            discovery,
             new List<IFilingProcessor>(),
             Options.Create(
-                new DocumentScraperOptions
-                {
-                    UseEventDrivenDiscovery = false,
-                    DocumentTypesToSync = [DocumentType.TenK],
-                }
+                new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
             ),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),

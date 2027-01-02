@@ -121,7 +121,7 @@ public class DocumentScraperTests
             });
         var scraper = harness.BuildScraper(
             dbContext,
-            new DocumentScraperOptions { UseEventDrivenDiscovery = true, DocumentTypesToSync = [] },
+            new DocumentScraperOptions { DocumentTypesToSync = [] },
             hostLifetime: lifetime
         );
 
@@ -156,7 +156,7 @@ public class DocumentScraperTests
             .ReturnsForAnyArgs(new List<EquityIssuer>());
         var scraper = harness.BuildScraper(
             dbContext,
-            new DocumentScraperOptions { UseEventDrivenDiscovery = true, DocumentTypesToSync = [] }
+            new DocumentScraperOptions { DocumentTypesToSync = [] }
         );
 
         try
@@ -229,11 +229,7 @@ public class DocumentScraperTests
             )
             .Returns(false);
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.CompaniesProcessed.Should().Be(1);
@@ -316,7 +312,6 @@ public class DocumentScraperTests
 
         var options = new DocumentScraperOptions
         {
-            UseEventDrivenDiscovery = false,
             DocumentTypesToSync = [DocumentType.AnnualReportToHolders],
         };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
@@ -403,7 +398,6 @@ public class DocumentScraperTests
                 dbContext,
                 options: new DocumentScraperOptions
                 {
-                    UseEventDrivenDiscovery = false,
                     DocumentTypesToSync = [DocumentType.AnnualReportToHolders],
                 }
             )
@@ -474,11 +468,7 @@ public class DocumentScraperTests
                 )
             );
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.DocumentsFound.Should().Be(1);
@@ -536,11 +526,7 @@ public class DocumentScraperTests
                 },
             ]);
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.FormFour],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.FormFour] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.DocumentsFound.Should().Be(1);
@@ -615,11 +601,7 @@ public class DocumentScraperTests
             )
             .Returns(false);
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.CompaniesProcessed.Should().Be(2);
@@ -744,11 +726,7 @@ public class DocumentScraperTests
             await harness
                 .BuildScraper(
                     dbContext,
-                    new DocumentScraperOptions
-                    {
-                        UseEventDrivenDiscovery = true,
-                        DocumentTypesToSync = [DocumentType.TenK],
-                    }
+                    new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
                 )
                 .ScrapeDocuments();
         }
@@ -808,11 +786,7 @@ public class DocumentScraperTests
             await harness
                 .BuildScraper(
                     dbContext,
-                    new DocumentScraperOptions
-                    {
-                        UseEventDrivenDiscovery = true,
-                        DocumentTypesToSync = [DocumentType.TenK],
-                    }
+                    new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] }
                 )
                 .ScrapeDocuments();
         }
@@ -841,11 +815,7 @@ public class DocumentScraperTests
             .SecEdgarClient.GetCompanyFilings("0000123456", "10-K", null)
             .Returns([BuildFiling("0000123456", "0000123456-25-000009", "NOT-A-FORM")]);
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.DocumentsFound.Should().Be(1);
@@ -892,11 +862,7 @@ public class DocumentScraperTests
             )
             .Returns<bool>(_ => throw new Exception("persistence down"));
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.DocumentsFound.Should().Be(1);
@@ -923,11 +889,7 @@ public class DocumentScraperTests
             .SecEdgarClient.GetCompanyFilings("0000123456", "10-K", null)
             .Returns<List<FilingData>>(_ => throw new HttpRequestException("SEC EDGAR 503"));
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.CompaniesProcessed.Should().Be(1);
@@ -960,11 +922,7 @@ public class DocumentScraperTests
             )
             .Returns<bool>(_ => throw new HttpRequestException("persistence HTTP fault"));
 
-        var options = new DocumentScraperOptions
-        {
-            UseEventDrivenDiscovery = false,
-            DocumentTypesToSync = [DocumentType.TenK],
-        };
+        var options = new DocumentScraperOptions { DocumentTypesToSync = [DocumentType.TenK] };
         var result = await harness.BuildScraper(dbContext, options: options).ScrapeDocuments();
 
         result.DocumentsFound.Should().Be(1);
@@ -1030,8 +988,11 @@ public class DocumentScraperTests
                 }
             );
 
-        await harness.BuildScraper(dbContext).ScrapeDocuments();
+        var result = await harness.BuildScraper(dbContext).ScrapeDocuments();
 
+        result.CompaniesProcessed.Should().Be(1);
+        result.Errors.Should().Be(0);
+        await harness.SecEdgarClient.Received(1).GetCompanyMetadata("0001482436");
         EquityIssuer persisted = await dbContext
             .Set<EquityIssuer>()
             .AsNoTracking()
@@ -1103,6 +1064,9 @@ public class DocumentScraperTests
             ]);
 
         await harness.BuildScraper(dbContext).ScrapeDocuments();
+        var stamp = await dbContext.Set<CompanyFilingSyncState>().SingleAsync();
+        stamp.LastSyncedAt = DateTime.UtcNow.AddHours(-25);
+        await dbContext.SaveChangesAsync();
         await harness.BuildScraper(dbContext).ScrapeDocuments();
 
         EquityIssuer persisted = await dbContext
@@ -1114,6 +1078,7 @@ public class DocumentScraperTests
         persisted.BusinessStateOrCountry.Should().Be("NY");
         persisted.PeriodicReportFileNumber.Should().Be("001-35000");
         persisted.SecRegistrantProfileReadOn.Should().Be(DateOnly.FromDateTime(DateTime.UtcNow));
+        await harness.SecEdgarClient.Received(2).GetCompanyMetadata("0000777001");
         await harness.SecEdgarClient.Received(1).GetCompanyFilings("0000777001");
     }
 
@@ -1132,8 +1097,11 @@ public class DocumentScraperTests
             .SecEdgarClient.GetCompanyMetadata("0000777002")
             .Returns(new CompanyMetadata { BusinessStateOrCountry = "TX" });
 
-        await harness.BuildScraper(dbContext).ScrapeDocuments();
+        var result = await harness.BuildScraper(dbContext).ScrapeDocuments();
 
+        result.CompaniesProcessed.Should().Be(1);
+        result.Errors.Should().Be(0);
+        await harness.SecEdgarClient.Received(1).GetCompanyMetadata("0000777002");
         EquityIssuer persisted = await dbContext
             .Set<EquityIssuer>()
             .SingleAsync(c => c.Id == company.Id);
@@ -1175,8 +1143,10 @@ public class DocumentScraperTests
         EquityIssuer company = SeedCompany(dbContext, ticker: "ACME", cik: "0000123456");
         SeedDocument(dbContext, company, DocumentType.TenK, DateOnly.MinValue);
 
-        await harness.BuildScraper(dbContext).ScrapeDocuments();
+        var result = await harness.BuildScraper(dbContext).ScrapeDocuments();
 
+        result.CompaniesProcessed.Should().Be(1);
+        result.Errors.Should().Be(0);
         EquityIssuer persisted = await dbContext
             .Set<EquityIssuer>()
             .SingleAsync(c => c.Id == company.Id);
@@ -1335,6 +1305,17 @@ public class DocumentScraperTests
             Substitute.For<IFilingDiscoveryService>();
         public List<IFilingProcessor> FilingProcessors { get; set; } = [];
 
+        public Harness()
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+            Discovery
+                .DiscoverCompaniesWithNewFilings(default, default)
+                .ReturnsForAnyArgs(new List<EquityIssuer>());
+            Discovery
+                .DiscoverCompaniesFromRecentFeed(default, default)
+                .ReturnsForAnyArgs(new List<EquityIssuer>());
+        }
+
         public EquiblesFinancialDbContext CreateDbContext()
         {
             var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
@@ -1412,14 +1393,7 @@ public class DocumentScraperTests
                 CompanySync,
                 Discovery,
                 FilingProcessors,
-                Options.Create(
-                    options
-                        ?? new DocumentScraperOptions
-                        {
-                            UseEventDrivenDiscovery = false,
-                            DocumentTypesToSync = [],
-                        }
-                ),
+                Options.Create(options ?? new DocumentScraperOptions { DocumentTypesToSync = [] }),
                 Options.Create(workerOptions ?? new WorkerOptions()),
                 Substitute.For<ILogger<DocumentScraper>>(),
                 errorReporter,
