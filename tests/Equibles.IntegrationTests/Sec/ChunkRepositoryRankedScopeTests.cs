@@ -14,8 +14,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using NSubstitute;
 using Npgsql;
+using NSubstitute;
 using Pgvector;
 using File = Equibles.Media.Data.Models.File;
 
@@ -48,13 +48,20 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
 
         (await visible.GetRecentDocuments(maxItems: 1)).Single().Id.Should().Be(first.Id);
         (await visible.GetRecentDocuments(maxItems: 1, page: 2)).Single().Id.Should().Be(last.Id);
-        (await defaultReader.GetRecentDocuments(maxItems: 1, page: 2)).Single().Id.Should().Be(hidden.Id);
+        (await defaultReader.GetRecentDocuments(maxItems: 1, page: 2))
+            .Single()
+            .Id.Should()
+            .Be(hidden.Id);
         (await visible.CountDocuments()).Should().Be(2);
         (await documents.GetVisibleWithContent(hidden.Id)).Should().BeNull();
-        (await documents.GetVisibleWithContent(hidden.Id, includeFirstSeen: true)).Should().BeNull();
+        (await documents.GetVisibleWithContent(hidden.Id, includeFirstSeen: true))
+            .Should()
+            .BeNull();
         (await documents.GetVisibleWithContent(first.Id)).Id.Should().Be(first.Id);
         (await documents.GetWithContent(hidden.Id)).Id.Should().Be(hidden.Id);
-        (await documents.GetPendingChunkDocumentIds(archive: false).ToListAsync()).Should().Contain(hidden.Id);
+        (await documents.GetPendingChunkDocumentIds(archive: false).ToListAsync())
+            .Should()
+            .Contain(hidden.Id);
     }
 
     [Fact]
@@ -72,7 +79,9 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         await DbContext.SaveChangesAsync();
 
         var capture = new RankCapture();
-        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(capture));
+        await using var context = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(capture)
+        );
         var chunks = new ChunkRepository(context, new ExcludeDocument(hidden.Id));
 
         var result = await chunks.HybridSearch("orbital revenue", 1);
@@ -83,9 +92,19 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         (await chunks.HybridSearch("orbital revenue", 1, documentId: hidden.Id)).Should().BeEmpty();
         (await chunks.PhraseSearch("orbital revenue", 1, documentId: hidden.Id)).Should().BeEmpty();
         (await chunks.HybridSearchScopedFallback("orbital revenue", 1, documentId: hidden.Id))
-            .Should().BeEmpty();
-        (await new ChunkRepository(context).HybridSearch("orbital revenue", 1, documentId: hidden.Id))
-            .Should().ContainSingle().Which.DocumentId.Should().Be(hidden.Id);
+            .Should()
+            .BeEmpty();
+        (
+            await new ChunkRepository(context).HybridSearch(
+                "orbital revenue",
+                1,
+                documentId: hidden.Id
+            )
+        )
+            .Should()
+            .ContainSingle()
+            .Which.DocumentId.Should()
+            .Be(hidden.Id);
     }
 
     [Fact]
@@ -99,16 +118,26 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         float[] query = [1, 0, 0];
         DbContext.AddRange(
             new Embedding { Chunk = nearest, Model = "test", Vector = new Vector(query) },
-            new Embedding { Chunk = second, Model = "test", Vector = new Vector(new float[] { 1, 1, 0 }) }
+            new Embedding
+            {
+                Chunk = second,
+                Model = "test",
+                Vector = new Vector(new float[] { 1, 1, 0 }),
+            }
         );
         await DbContext.SaveChangesAsync();
 
         var embeddings = new EmbeddingRepository(DbContext, new ExcludeDocument(hidden.Id));
         (await embeddings.SearchSimilarChunks(query, "test", 1)).Should().Equal(second.Id);
-        (await embeddings.SearchSimilarChunks(query, "test", 1, ticker: "VCTR")).Should().Equal(second.Id);
-        (await embeddings.SearchSimilarChunks(query, "test", 1, documentId: hidden.Id)).Should().BeEmpty();
+        (await embeddings.SearchSimilarChunks(query, "test", 1, ticker: "VCTR"))
+            .Should()
+            .Equal(second.Id);
+        (await embeddings.SearchSimilarChunks(query, "test", 1, documentId: hidden.Id))
+            .Should()
+            .BeEmpty();
         (await new EmbeddingRepository(DbContext).SearchSimilarChunks(query, "test", 1))
-            .Should().Equal(nearest.Id);
+            .Should()
+            .Equal(nearest.Id);
     }
 
     [Fact]
@@ -120,16 +149,29 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         AddChunk(corrected, 0, "orbital revenue orbital revenue");
         var expected = AddChunk(AddDocument(issuer, earliest), 0, "orbital revenue");
         await DbContext.SaveChangesAsync();
-        var correction = new WriteBeforeRead(IsReadByRank, async () =>
-        {
-            await using var writer = Fixture.CreateDbContext();
-            await writer.Set<Document>().Where(document => document.Id == corrected.Id)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1)));
-        });
-        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(correction));
+        var correction = new WriteBeforeRead(
+            IsReadByRank,
+            async () =>
+            {
+                await using var writer = Fixture.CreateDbContext();
+                await writer
+                    .Set<Document>()
+                    .Where(document => document.Id == corrected.Id)
+                    .ExecuteUpdateAsync(setters =>
+                        setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1))
+                    );
+            }
+        );
+        await using var context = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(correction)
+        );
         var chunks = new ChunkRepository(context, new FiledSince(earliest));
 
-        (await chunks.HybridSearch("orbital revenue", 1)).Should().ContainSingle().Which.Id.Should().Be(expected.Id);
+        (await chunks.HybridSearch("orbital revenue", 1))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(expected.Id);
         correction.Writes.Should().Be(1);
     }
 
@@ -142,7 +184,9 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         var keyword = AddChunk(corrected, 0, "orbital revenue orbital revenue");
         var expected = AddChunk(AddDocument(issuer, earliest), 0, "other material");
         float[] query = [1, 0, 0];
-        DbContext.Add(new Embedding { Chunk = expected, Model = "test", Vector = new Vector(query) });
+        DbContext.Add(
+            new Embedding { Chunk = expected, Model = "test", Vector = new Vector(query) }
+        );
         await DbContext.SaveChangesAsync();
 
         var correction = new WriteBeforeRead(
@@ -150,15 +194,23 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
             async () =>
             {
                 await using var writer = Fixture.CreateDbContext();
-                await writer.Set<Document>().Where(document => document.Id == corrected.Id)
-                    .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1)));
+                await writer
+                    .Set<Document>()
+                    .Where(document => document.Id == corrected.Id)
+                    .ExecuteUpdateAsync(setters =>
+                        setters.SetProperty(d => d.ReportingDate, earliest.AddDays(-1))
+                    );
             }
         );
-        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(correction));
+        await using var context = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(correction)
+        );
         var visibility = new FiledSince(earliest);
         var embeddings = Substitute.For<IEmbeddingClient>();
         embeddings.IsEnabled.Returns(true);
-        embeddings.GenerateEmbedding(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(query);
+        embeddings
+            .GenerateEmbedding(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(query);
         var chunks = new ChunkRepository(context, visibility);
         var searcher = new HybridChunkSearcher(
             chunks,
@@ -170,9 +222,15 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
             PassageWordCounts.Shipped
         );
 
-        (await searcher.Search("orbital revenue", 2)).Should().ContainSingle().Which.Id.Should().Be(expected.Id);
+        (await searcher.Search("orbital revenue", 2))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(expected.Id);
         correction.Writes.Should().Be(1);
-        (await searcher.Search("orbital revenue", 2, documentId: keyword.DocumentId)).Should().BeEmpty();
+        (await searcher.Search("orbital revenue", 2, documentId: keyword.DocumentId))
+            .Should()
+            .BeEmpty();
     }
 
     private sealed class ExcludeDocument(Guid id) : IDocumentReadVisibility
@@ -520,7 +578,9 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Search_BudgetSpentInALaterRound_CarriesTheEarlierRoundsMatches(bool useVisibility)
+    public async Task Search_BudgetSpentInALaterRound_CarriesTheEarlierRoundsMatches(
+        bool useVisibility
+    )
     {
         var expected = SeedOneDomesticMatchAmongForeignOnes("LATE", 100);
         await DbContext.SaveChangesAsync();
@@ -529,7 +589,8 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
             builder.AddInterceptors(capture)
         );
 
-        var hiddenId = await context.Set<Document>()
+        var hiddenId = await context
+            .Set<Document>()
             .Where(document => document.Id != expected.DocumentId)
             .Select(document => document.Id)
             .SingleAsync();

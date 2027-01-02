@@ -16,7 +16,8 @@ public class DocumentRepository : BaseRepository<Document>
     public DocumentRepository(
         EquiblesFinancialDbContext dbContext,
         IDocumentReadVisibility visibility
-    ) : base(dbContext)
+    )
+        : base(dbContext)
     {
         _visibility = visibility;
     }

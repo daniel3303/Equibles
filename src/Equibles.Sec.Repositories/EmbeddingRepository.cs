@@ -24,7 +24,8 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     public EmbeddingRepository(
         EquiblesFinancialDbContext dbContext,
         IDocumentReadVisibility visibility
-    ) : base(dbContext)
+    )
+        : base(dbContext)
     {
         _visibility = visibility;
     }
@@ -128,9 +129,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
             // stored uppercase by the chunker; normalizing the parameter is a mechanical case
             // conversion, not classification.
             var normalizedTicker = ticker.ToUpperInvariant();
-            var documents = DbContext
-                .Set<Document>()
-                .ForListingSymbol(ticker, DbContext);
+            var documents = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
             if (_visibility != null)
                 documents = _visibility.Apply(documents);
             var documentIds = documents.Select(document => document.Id);

@@ -34,18 +34,15 @@ public class ChunkRepository : BaseRepository<Chunk>
     public ChunkRepository(EquiblesFinancialDbContext dbContext)
         : this(dbContext, visibility: null) { }
 
-    public ChunkRepository(
-        EquiblesFinancialDbContext dbContext,
-        IDocumentReadVisibility visibility
-    ) : base(dbContext)
+    public ChunkRepository(EquiblesFinancialDbContext dbContext, IDocumentReadVisibility visibility)
+        : base(dbContext)
     {
         _visibility = visibility;
     }
 
     internal bool HasReadVisibility => _visibility != null;
 
-    public IQueryable<Chunk> GetVisibleChunks() =>
-        FilterVisible(GetAll(), DbContext, _visibility);
+    public IQueryable<Chunk> GetVisibleChunks() => FilterVisible(GetAll(), DbContext, _visibility);
 
     internal static IQueryable<Chunk> FilterVisible(
         IQueryable<Chunk> chunks,

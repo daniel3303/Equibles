@@ -11,6 +11,7 @@ internal static class DocumentReadVisibility
         IDocumentReadVisibility visibility
     ) =>
         // Passage endpoints can already search first-seen documents by id.
-        visibility.Apply(context.Set<Document>().IgnoreQueryFilters([Document.FirstSeenFilter]))
+        visibility
+            .Apply(context.Set<Document>().IgnoreQueryFilters([Document.FirstSeenFilter]))
             .Select(document => document.Id);
 }
