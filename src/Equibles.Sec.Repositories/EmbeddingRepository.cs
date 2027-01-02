@@ -16,8 +16,29 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     // connection past the caller's budget (issue #1026).
     private const int CorpusSearchCommandTimeoutSeconds = 5;
 
+    private readonly IDocumentReadVisibility _visibility;
+
     public EmbeddingRepository(EquiblesFinancialDbContext dbContext)
-        : base(dbContext) { }
+        : this(dbContext, visibility: null) { }
+
+    public EmbeddingRepository(
+        EquiblesFinancialDbContext dbContext,
+        IDocumentReadVisibility visibility
+    )
+        : base(dbContext)
+    {
+        _visibility = visibility;
+    }
+
+    private IQueryable<Embedding> VisibleEmbeddings()
+    {
+        var query = GetAll();
+        if (_visibility == null)
+            return query;
+
+        var parents = DocumentReadVisibility.ChunkParentIds(DbContext, _visibility);
+        return query.Where(embedding => parents.Contains(embedding.Chunk.DocumentId));
+    }
 
     public async Task<Embedding> GetByChunk(Chunk chunk)
     {
@@ -44,7 +65,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     {
         var queryVector = new Vector(queryEmbedding);
 
-        return await GetAll()
+        return await VisibleEmbeddings()
             .Where(e => e.Model == model)
             .OrderBy(e => e.Vector.CosineDistance(queryVector))
             .Take(maxResults)
@@ -96,7 +117,8 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     )
     {
         var queryVector = new Vector(queryEmbedding);
-        var query = GetAll().Where(e => e.Model == model);
+        var embeddings = ticker == null ? VisibleEmbeddings() : GetAll();
+        var query = embeddings.Where(e => e.Model == model);
 
         if (ticker != null)
         {
@@ -107,15 +129,13 @@ public class EmbeddingRepository : BaseRepository<Embedding>
             // stored uppercase by the chunker; normalizing the parameter is a mechanical case
             // conversion, not classification.
             var normalizedTicker = ticker.ToUpperInvariant();
-            var documents = DbContext
-                .Set<Document>()
-                .ForListingSymbol(ticker, DbContext)
-                .Select(document => document.Id);
-            query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
-                ? query.Where(e => documents.Contains(e.Chunk.DocumentId))
-                : query.Where(e =>
-                    e.Chunk.Ticker == normalizedTicker && documents.Contains(e.Chunk.DocumentId)
-                );
+            var documents = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
+            if (_visibility != null)
+                documents = _visibility.Apply(documents);
+            var documentIds = documents.Select(document => document.Id);
+            query = query.Where(e => documentIds.Contains(e.Chunk.DocumentId));
+            if (!DocumentTickerQueryExtensions.ScopesByDocument(ticker))
+                query = query.Where(e => e.Chunk.Ticker == normalizedTicker);
         }
 
         if (documentId.HasValue)
@@ -166,7 +186,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
     {
         var queryVector = new Vector(queryEmbedding);
 
-        return await GetAll()
+        return await VisibleEmbeddings()
             .Where(e => e.Model == model && e.Vector.CosineDistance(queryVector) <= threshold)
             .OrderBy(e => e.Vector.CosineDistance(queryVector))
             .Take(maxResults)

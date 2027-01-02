@@ -39,6 +39,13 @@ How the `*.HostedService` workers ingest data, how the `Equibles.Integrations.*`
 - Reporting dates do not limit the backfill; completed captures stay complete when a new form is added to the supported set.
 - Original capture preserves the separate XBRL envelope and derived financial facts; image requests retain the shared SEC pacing and existing count/byte limits.
 
+## Structured SEC submissions
+
+Form 144, Form D, N-CEN and NPORT-P accept an `edgarSubmission` XML root with or without a
+namespace prefix. The parser skips non-XML submissions and documents with a different root. It
+reports malformed XML that has an `edgarSubmission` opening tag. Once a filing is stored, the issuer
+feed can skip its accession before downloading the submission again.
+
 ## Two-layer shape
 
 - **HostedService** — orchestration. Inherits `BaseScraperWorker`, decides what to fetch and when, persists rows through repositories / managers.

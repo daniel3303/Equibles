@@ -6,7 +6,7 @@ namespace Equibles.Holdings.Mcp.Captures;
 /// <summary>
 /// One holding row as the answer prints it. <see cref="Shares"/> and
 /// <see cref="EstimatedCostPerShare"/> are on today's split basis; principal rows keep their
-/// filed amount.
+/// filed amount. <see cref="CompanyName"/> is null when the name of the held fund is unproved.
 /// </summary>
 public sealed record InstitutionPortfolioCaptureRow(
     Guid HoldingId,

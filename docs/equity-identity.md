@@ -109,7 +109,11 @@
 - Backfill a split only when its exact recorded U.S. symbol or alias identifies one listing and no second retained event claims that listing/date.
 - Historical dividends have no recorded listing or currency; leave both absent until source-backed capture supplies a separate attributed observation.
 - Exact native actions are unique per listing/date; unattributed source rows retain their original uniqueness without blocking another venue.
-- A payment the listing's traded closes contradict is kept in `CashDividendRefusal`, never in `CashDividend`; `CashDividendPriceReview` judges both again as prices and splits change.
+- A price check keeps the source statement and prior close in `CashDividendRefusal` when it refuses a payment. `CashDividendPriceReview` rechecks stored payments and refusals as prices and splits change.
+- A host can pass `CashDividendPriceReviewHooks` to `RefuseStored` and `RestoreAllowed`. Each attempt acquires the optional listing lease before opening its transaction and releases it after the transaction ends. A supplied lease callback can return null to skip the attempt.
+  - `AllowRefusal` can keep a stored payment after the price check, while the review holds the issuer and payment locks.
+  - `RestoreAdmission` chooses a `CashDividendAdmission` for the locked listing and each relevant source. Withheld statements remain as refusal evidence and cannot restore a payment through second-source corroboration.
+  - `BeforeRefusalCommit` receives the payments being removed with their adjustment stamps. Stage deletion evidence or durable price reconciliation work using the review's scoped database context. Any exception rolls back the listing's removals, refusals and staged writes together.
 - Recorded listing attribution is immutable, and reverse directory changes cannot invalidate an action's ownership or dividend denomination.
 - Action validation locks its listing/security while checking ownership; native reads select an exact listing and never include sibling or unattributed events.
 - Capture and reconciliation consumers must complete their native transition before foreign price writes are enabled.
@@ -181,7 +185,10 @@
 - Complete source-identified snapshots validate every referenced binding, including withdrawn listings, before changing current claims. A row stating an ISIN that conflicts with its bound security is the exception: its own import refuses it, every listing of that security keeps its claim unchanged, and the rest of the snapshot applies. A reissue under the same issuer number is not a conflict unless another security already holds the new ISIN. That is the CUSIP issuer number in a jurisdiction without a national agency, which ANNA assigns to CUSIP Global Services (a share consolidation or capital reorganisation; US and Canadian ISINs are excluded), or the issuer code India's numbering agency writes into every Indian ISIN (each split or consolidation re-serials the share). In either case the bound security takes the new ISIN and keeps its listings, while the immutable source records keep the old one. Fund holdings still filed under the old ISIN stop matching the listing until the fund files again. Each listing identifier records its own directory claim; a shared listing remains active until its last current claim disappears, preserving separate currency counters and other directories’ listings. Withdrawal revokes capture eligibility without inventing a delisting date; reappearance and renaming preserve the original listing identity. A delisting date comes only from a market's register of terminated lines (see Retired lines), and a line that carries one is never restored.
 - Optional authoritative security type and admission date enrich unknown metadata; contradictory values reject the complete row transaction.
 - `EquityMarketRegistration` holds one row per catalog market recording pass state only: the last refresh, the last directory counts, the last error, and a refresh request. Setting `DirectoryRefreshRequestedAt = now()` on an adapter market's row runs its pass on the next control tick.
-- The `Enabled` column is retired and unread; a later migration drops it.
+- The model no longer maps the retired `Enabled` flag. Apply `UnmapEquityMarketRegistrationEnabled` before starting
+  the new workers. PostgreSQL keeps the required column for older workers and supplies `false` when an insert omits it.
+  Existing values and values supplied by older workers are preserved. When rolling back, switch all writers to the
+  previous version before reverting the migration, which removes the default.
 
 ## Current directory across markets
 

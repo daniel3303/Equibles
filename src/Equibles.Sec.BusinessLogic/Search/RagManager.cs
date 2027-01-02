@@ -467,7 +467,10 @@ public class RagManager : IRagManager
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var document = await _documentRepository.GetWithContent(documentId, cancellationToken);
+            var document = await _documentRepository.GetVisibleWithContent(
+                documentId,
+                cancellationToken
+            );
             if (document?.Content == null)
                 return null;
             cancellationToken.ThrowIfCancellationRequested();

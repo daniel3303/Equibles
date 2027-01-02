@@ -332,7 +332,7 @@ public class StocksController : BaseController
         if (normalizedTicker == null)
             return NotFound();
 
-        var document = await _documentRepository.GetWithContent(id);
+        var document = await _documentRepository.GetVisibleWithContent(id);
         if (document == null)
             return NotFound();
 
