@@ -5,10 +5,14 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Mcp.Captures;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
@@ -30,6 +34,100 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
 {
     public InstitutionalHoldingsToolsGetTopHoldersTests(ParadeDbFixture fixture)
         : base(fixture) { }
+
+    [Fact]
+    public async Task GetTopHolders_DisplayNamesKeepCompanyAndHolderIdentitySeparateOnThePage()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ACME",
+            Name: "ACME INC",
+            Cik: "0000123456"
+        );
+        var sameIdentity = new InstitutionalHolder
+        {
+            Id = stock.Id,
+            Cik = stock.Cik,
+            Name = stock.Name,
+        };
+        var stale = new InstitutionalHolder { Cik = "654321", Name = "CHANGED ADVISER LLC" };
+        var priorPage = new InstitutionalHolder { Cik = "999999", Name = "LARGER HOLDER" };
+        var quarter = new DateOnly(2024, 12, 31);
+        DbContext.AddRange(stock, sameIdentity, stale, priorPage);
+        DbContext.AddRange(
+            MakeHolding(stock, priorPage, quarter, shares: 700),
+            MakeHolding(stock, sameIdentity, quarter, shares: 200),
+            MakeHolding(stock, stale, quarter, shares: 100)
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var company = new DisplayNameRequest.Company(stock.Id, stock.Name);
+        var holder = new DisplayNameRequest.InstitutionalHolder(
+            sameIdentity.Cik,
+            sameIdentity.Name
+        );
+        var changed = new DisplayNameRequest.InstitutionalHolder(stale.Cik, stale.Name);
+        var source = Substitute.For<IDisplayNameSource>();
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [company] = "Acme Incorporated",
+                    [holder] = "Acme Institutional",
+                    [changed with { FiledName = "FORMER ADVISER LLC" }] = "Former Adviser",
+                }
+            );
+        var links = Substitute.For<IInstitutionLinkBuilder>();
+        links
+            .BuildInstitutionUrl(sameIdentity.Cik, sameIdentity.Name)
+            .Returns("/institutions/acme-inc");
+        var sut = new InstitutionalHoldingsTools(
+            new InstitutionalHoldingRepository(DbContext),
+            new InstitutionalHolderRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            new StockCombinedQuarterService(
+                new InstitutionalHoldingRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ),
+            ErrorManager,
+            NullLogger<InstitutionalHoldingsTools>(),
+            institutionLinkBuilder: links,
+            displayNameSource: source
+        );
+
+        using var scope = McpResultCapture.Begin();
+        var result = await sut.GetTopHolders("ACME", maxResults: 2, offset: 1);
+
+        var capture = scope.Get<TopHoldersCapture>();
+        capture.CompanyName.Should().Be("Acme Incorporated");
+        capture.Stock.Name.Should().Be("ACME INC");
+        capture.Rows.Select(row => row.Name).Should().Equal("Acme Institutional", stale.Name);
+        capture.Rows.Select(row => row.FiledName).Should().Equal(sameIdentity.Name, stale.Name);
+        capture.Rows[0].PercentOfTotal.Should().Be(20);
+        result
+            .Should()
+            .Contain("of Acme Incorporated (ACME)")
+            .And.Contain("| 2 | Acme Institutional | 0000123456 | Common | 200 | 0.0 | 20.00% |")
+            .And.Contain("| 3 | CHANGED ADVISER LLC | 654321 |")
+            .And.Contain("| /institutions/acme-inc |");
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 3
+                    && items.Contains(company)
+                    && items.Contains(holder)
+                    && items.Contains(changed)
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        source.ReceivedCalls().Should().ContainSingle();
+    }
 
     [Fact]
     public async Task GetTopHolders_TwoHoldersWithLargeRatio_RanksByShareCountWithCorrectPercentages()

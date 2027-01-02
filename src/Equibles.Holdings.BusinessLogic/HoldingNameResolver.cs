@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
+using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,8 +20,9 @@ public sealed class HoldingNameResolver(
     /// Returns one entry per requested issuer and listed ticker, including null names for funds
     /// whose product name is unproved. A null ticker resolves to the issuer's primary ticker.
     /// An optional host source can supply verified product names by exact listing ID.
+    /// <see cref="HoldingName.IsFund"/> is the FundSecurities classification, not a name match.
     /// </summary>
-    public async Task<IReadOnlyDictionary<HolderSecurityKey, string>> Resolve(
+    public async Task<IReadOnlyDictionary<HolderSecurityKey, HoldingName>> Resolve(
         IEnumerable<HolderSecurityKey> holdings,
         Func<
             IReadOnlyCollection<Guid>,
@@ -32,7 +34,7 @@ public sealed class HoldingNameResolver(
     {
         var requested = holdings.ToHashSet();
         if (requested.Count == 0)
-            return new Dictionary<HolderSecurityKey, string>();
+            return new Dictionary<HolderSecurityKey, HoldingName>();
 
         var issuerIds = requested.Select(key => key.IssuerId).Distinct().ToArray();
         var issuerLabels = await issuers
@@ -72,10 +74,14 @@ public sealed class HoldingNameResolver(
         return byHolding.ToDictionary(
             pair => pair.Key,
             pair =>
-                products.Contains(pair.Value)
+            {
+                var isFund = products.Contains(pair.Value);
+                var name = isFund
                     ? hostNames.GetValueOrDefault(pair.Value)
                         ?? seriesNames?.GetValueOrDefault(pair.Value)
-                    : issuerLabels.GetValueOrDefault(pair.Key.IssuerId)?.Name
+                    : issuerLabels.GetValueOrDefault(pair.Key.IssuerId)?.Name;
+                return new HoldingName(name, isFund);
+            }
         );
     }
 

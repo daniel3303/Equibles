@@ -5,6 +5,8 @@ using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp.Contracts;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -15,7 +17,7 @@ public class InsiderTradingToolsGetForm144ProposedSalesTests : ParadeDbMcpTestBa
     public InsiderTradingToolsGetForm144ProposedSalesTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
-    private InsiderTradingTools Sut() =>
+    private InsiderTradingTools Sut(IDisplayNameSource displayNameSource = null) =>
         new(
             new InsiderTransactionRepository(DbContext),
             new InsiderOwnerRepository(DbContext),
@@ -23,13 +25,90 @@ public class InsiderTradingToolsGetForm144ProposedSalesTests : ParadeDbMcpTestBa
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<InsiderTradingTools>()
+            NullLogger<InsiderTradingTools>(),
+            displayNameSource: displayNameSource
         );
 
     // GetForm144ProposedSales had no happy-path coverage — only the skipped negative-maxResults
     // repro (GH-2980) referenced it. Pin that a seeded Form 144 renders into the table with
     // the seller, share count, aggregate market value, approximate sale date, and broker so
     // the success path is guarded against regression (e.g. a dropped or reordered column).
+    [Fact]
+    public async Task GetForm144ProposedSales_SameCikRequiresVerificationOfEachSellerLabel()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ACME",
+            Name: "ACME INC",
+            Cik: "0000000320"
+        );
+        var owner = new InsiderOwner { OwnerCik = "0001234567", Name = "ARDEN, A" };
+        DbContext.AddRange(stock, owner);
+        DbContext.AddRange(
+            Notice(20, owner.OwnerCik, "ARDEN A", "100"),
+            Notice(19, owner.OwnerCik, "ARDEN FAMILY TRUST", "101"),
+            Notice(18, null, "UNIDENTIFIED SELLER", "102"),
+            Notice(17, owner.OwnerCik, "OLDER SELLER", "103")
+        );
+        await DbContext.SaveChangesAsync();
+
+        var company = new DisplayNameRequest.Company(stock.Id, stock.Name);
+        var person = new DisplayNameRequest.InsiderOwner(owner.OwnerCik, owner.Name, "ARDEN A");
+        var trust = person with { SellerLabel = "ARDEN FAMILY TRUST" };
+        var source = Substitute.For<IDisplayNameSource>();
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [company] = "Acme",
+                    [person] = "Avery Arden",
+                    [person with { SellerLabel = null }] = "Wrong owner fallback",
+                    [trust with { FiledName = "PREVIOUS OWNER" }] = "Stale name",
+                    [trust with { SellerLabel = "Arden Family Trust" }] = "Wrong seller label",
+                }
+            );
+
+        var result = await Sut(source).GetForm144ProposedSales("ACME", maxResults: 3);
+
+        result
+            .Should()
+            .Contain("Recent proposed sales (Form 144) for Acme (ACME)")
+            .And.Contain("| Avery Arden (filed as ARDEN A) | Director | 10 | $500 |")
+            .And.Contain("| ARDEN FAMILY TRUST |")
+            .And.Contain("| UNIDENTIFIED SELLER |")
+            .And.Contain("| FILED REMARK |")
+            .And.NotContain("OLDER SELLER");
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 3
+                    && items.Contains(company)
+                    && items.Contains(person)
+                    && items.Contains(trust)
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        source.ReceivedCalls().Should().ContainSingle();
+
+        Form144Filing Notice(int day, string cik, string seller, string accession) =>
+            new()
+            {
+                EquityIssuerId = stock.Id,
+                AccessionNumber = accession,
+                FilingDate = new DateOnly(2026, 4, day),
+                FilerCik = cik,
+                SellerName = seller,
+                RelationshipToIssuer = "Director",
+                SharesToBeSold = 10,
+                AggregateMarketValue = 500,
+                Remarks = "FILED REMARK",
+            };
+    }
+
     [Fact]
     public async Task GetForm144ProposedSales_StockWithFiling_RendersForm144Row()
     {

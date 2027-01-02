@@ -13,4 +13,8 @@ public sealed record InstitutionalActivityCaptureRow(
     long CurrentShares,
     long DeltaShares,
     long DeltaValue
-);
+)
+{
+    /// <summary>The holder name on file, also used to build its canonical link.</summary>
+    public string FiledName { get; init; } = Name;
+}

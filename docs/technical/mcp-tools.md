@@ -13,6 +13,38 @@ Catalog of the MCP tools exposed by each `*.Mcp` project and the wiring path thr
 - The host pipeline mounts the transport at `/mcp` with `app.MapMcp("/mcp")`.
 - [`ApiKeyMiddleware`](../../src/Equibles.Mcp/Middleware/ApiKeyMiddleware.cs) gates that path via `UseWhen(ctx.Request.Path.StartsWithSegments("/mcp"))`.
 
+### Optional display names
+
+A host can register [`IDisplayNameSource`](../../src/Equibles.Mcp/Contracts/IDisplayNameSource.cs)
+in dependency injection to supply verified spellings for holdings and insider answers. The
+standalone server uses the names on file. The tool resolves one batch for the rows it will
+show, after applying filters, ranking and pagination.
+
+Return each name against the exact
+[`DisplayNameRequest`](../../src/Equibles.Mcp/Contracts/DisplayNameRequest.cs). A company request
+uses the issuer GUID. An institutional holder request uses the CIK exactly as stored. An insider
+request uses the ten-digit padded owner CIK. Each request includes the current name on file.
+A Form 144 request also includes the notice's verbatim seller label, and the current owner name
+when available. Verify the seller named by that particular notice before returning a name. A CIK
+shared with another notice or an owner profile alone does not establish that the sellers are the
+same. Omit a request if its name is stale, unverified or ambiguous. The tool uses the name on
+file in those cases and shows the filed seller label alongside a verified Form 144 display name.
+
+Searches, tickers, canonical institution links and filing attribution continue to use original
+identities and source data. Fund series labels and names supplied by `IListedProductNameSource`
+continue to follow the existing listed-product rules. After `HoldingNameResolver` names a page,
+the display-name lookup may replace an ordinary issuer spelling; a proved fund name and an
+unproved fund dash stay as the resolver left them. The name lookup never writes to the
+public application.
+
+For cards drawn from `McpResultCapture`, use the captured presentation labels. Read
+`TopHoldersCapture.CompanyName` and `InstitutionalActivityCapture.CompanyName` for issuer headings
+and honor their existing listing scope. Read `InstitutionPortfolioCapture.HolderName` for the
+portfolio heading, and the row's `CompanyName` for the investment. Holder rows keep their
+original spelling in `FiledName` for building links, and the portfolio capture retains its
+original `Holder`. The Form 4 capture carries the original issuer and owner spellings in
+`FiledCompanyName` and `FiledInsiderName`.
+
 ## Tool catalog
 
 One section per module. Each tool name is exactly what the MCP client sees; the parenthetical class is the source file under `src/Equibles.<Module>.Mcp/Tools/`.
@@ -46,7 +78,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `GetOwnershipSummary` — shares and % of shares outstanding held by 13F institutions, insiders (single-class issuers only, leaving out 13F filers, contained holders and the filers and persons of any 13D or 13G naming a 13F filer, followed through filings naming one another), 13D/G-only blocks (uncontained, naming no such covered CIK, not filed by a counted insider, filings naming one another's filers counted once) and the remainder, flagged when negative, with no shares outstanding, % or remainder for a foreign private issuer, whose count is in ordinary shares; funds are shown, never summed. Splits the 13F shares by holder type, style and location; `view=ultimate` adds the largest ultimate parents.
 - `GetBeneficialOwnership` — each filer's latest Schedule 13D or 13G for a listing, largest block first, with its change since the filer's previous 13D or 13G and every reporting person's amount, percent and voting and dispositive powers, plus a 13D's Item 4 purpose when the deployment describes it; persons are never additive.
 
-`GetInstitutionPortfolio`, `GetInstitutionQuarterlyActivity`, `CompareInstitutionPortfolios`, and `GetInstitutionConsensusHoldings` name only the displayed rows through `HoldingNameResolver.Resolve`. The batch is keyed by `HolderSecurityKey` (issuer ID and listed ticker, with null selecting the issuer's primary ticker). Ordinary shares carry the issuer name. A fund uses a host's verified name for the exact listing ID when available, or a uniquely attributable series name from SEC class tickers or the latest eligible N-CEN exchange listing. N-CEN supplies a ticker only for a series without class tickers. An unproved fund name is `—` in the table and null in `InstitutionPortfolioCaptureRow.CompanyName`. Hosts can call the same resolver and optionally pass `IListedProductNameSource.ResolveExchangeTraded`.
+`GetInstitutionPortfolio`, `GetInstitutionQuarterlyActivity`, `CompareInstitutionPortfolios`, and `GetInstitutionConsensusHoldings` name only the displayed rows through `HoldingNameResolver.Resolve`. The batch is keyed by `HolderSecurityKey` (issuer ID and listed ticker, with null selecting the issuer's primary ticker). Ordinary shares carry the issuer name. A fund uses a host's verified name for the exact listing ID when available, or a uniquely attributable series name from SEC class tickers or the latest eligible N-CEN exchange listing. N-CEN supplies a ticker only for a series without class tickers. An unproved fund name is `—` in the table and null in `InstitutionPortfolioCaptureRow.CompanyName`. Hosts can call the same resolver and optionally pass `IListedProductNameSource.ResolveExchangeTraded`. An optional `IDisplayNameSource` may then replace an ordinary issuer spelling on that page; it does not rename a proved fund or fill an unproved fund dash.
 
 `HolderFlowTools` (read through `HolderFlowReader`):
 

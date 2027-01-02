@@ -13,4 +13,8 @@ public sealed record InsiderTransactionsCapture(
     int Total,
     bool StartsMidDay = false,
     bool EndsMidDay = false
-);
+)
+{
+    /// <summary>The issuer's original directory name.</summary>
+    public string FiledCompanyName { get; init; } = CompanyName;
+}

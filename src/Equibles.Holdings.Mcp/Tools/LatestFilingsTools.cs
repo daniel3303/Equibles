@@ -10,6 +10,7 @@ using Equibles.Holdings.Mcp.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -29,17 +30,20 @@ public class LatestFilingsTools
 
     private readonly InstitutionalHoldingRepository _holdingRepository;
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
+    private readonly IDisplayNameSource _displayNameSource;
     private readonly McpToolRunner _runner;
 
     public LatestFilingsTools(
         InstitutionalHoldingRepository holdingRepository,
         ErrorManager errorManager,
         ILogger<LatestFilingsTools> logger,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        IDisplayNameSource displayNameSource = null
     )
     {
         _holdingRepository = holdingRepository;
         _institutionLinkBuilder = institutionLinkBuilder;
+        _displayNameSource = displayNameSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -108,7 +112,19 @@ public class LatestFilingsTools
                     page.RemoveAt(page.Count - 1);
 
                 var summary = await ReadSummary(filings);
-                return Render(page, offset, hasMore, summary, quarter, _institutionLinkBuilder);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    page.Select(NameRequest)
+                );
+                return RenderPage(
+                    page,
+                    offset,
+                    hasMore,
+                    summary,
+                    quarter,
+                    _institutionLinkBuilder,
+                    names
+                );
             },
             "GetLatest13FFilings",
             $"reportDate: {reportDate}, filedSince: {filedSince}, maxResults: {maxResults}, offset: {offset}"
@@ -152,6 +168,19 @@ public class LatestFilingsTools
         LatestFilingsSummary summary,
         DateOnly? quarter,
         IInstitutionLinkBuilder institutionLinkBuilder = null
+    ) => RenderPage(page, offset, hasMore, summary, quarter, institutionLinkBuilder, null);
+
+    private static DisplayNameRequest NameRequest(RecentFiling filing) =>
+        new DisplayNameRequest.InstitutionalHolder(filing.FilerCik, filing.FilerName);
+
+    private static string RenderPage(
+        IReadOnlyList<RecentFiling> page,
+        int offset,
+        bool hasMore,
+        LatestFilingsSummary summary,
+        DateOnly? quarter,
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        McpDisplayNames names
     )
     {
         var result = new StringBuilder();
@@ -192,8 +221,9 @@ public class LatestFilingsTools
         for (var index = 0; index < page.Count; index++)
         {
             var filing = page[index];
+            var name = names?.Name(NameRequest(filing)) ?? filing.FilerName;
             result.AppendLine(
-                $"| {offset + index + 1} | {MarkdownTable.EscapeCell(filing.FilerName)} | {filing.FilerCik} | "
+                $"| {offset + index + 1} | {MarkdownTable.EscapeCell(name)} | {filing.FilerCik} | "
                     + $"{FormatDate(filing.ReportDate)} | {FormatDate(filing.FilingDate)} | "
                     + $"{McpFormat.Invariant(filing.ImportedAt, "yyyy-MM-dd HH:mm")} | "
                     + $"{(filing.IsAmendment ? "13F-HR/A" : "13F-HR")} | "

@@ -23,6 +23,7 @@ using Equibles.InsiderTrading.Mcp.Totals;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -39,6 +40,7 @@ public class InsiderTradingTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockSplitRepository _stockSplitRepository;
     private readonly IListingInsiderSource _listingSource;
+    private readonly IDisplayNameSource _displayNameSource;
     private readonly McpToolRunner _runner;
 
     public InsiderTradingTools(
@@ -49,7 +51,8 @@ public class InsiderTradingTools
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
         ILogger<InsiderTradingTools> logger,
-        IListingInsiderSource listingSource = null
+        IListingInsiderSource listingSource = null,
+        IDisplayNameSource displayNameSource = null
     )
     {
         _transactionRepository = transactionRepository;
@@ -58,6 +61,7 @@ public class InsiderTradingTools
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
         _listingSource = listingSource;
+        _displayNameSource = displayNameSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -272,13 +276,17 @@ public class InsiderTradingTools
                 // An offset inside a day an earlier page finished owns no day of its own; the
                 // next page starts after that day, never at a lower offset.
                 if (transactions.Count == 0 && page.FinishedDay is { } passedDay)
-                    return $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):\n"
+                {
+                    var company = CompanyNameOf(stock);
+                    var names = await McpDisplayNames.Resolve(_displayNameSource, [company]);
+                    return $"Recent insider transactions for {names.Name(company)} ({UsEquityDirectory.MainLine(stock).Ticker}):\n"
                         + $"_Rows {offset + 1}-{Math.Min(offset + maxResults, total)} fall inside {passedDay:yyyy-MM-dd}, a trade day an earlier page shows whole; "
                         + (
                             page.Start < total
                                 ? $"pass offset={page.Start} to continue._"
                                 : "no later transactions match._"
                         );
+                }
                 if (transactions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} insider transactions match; lower offset.";
                 if (transactions.Count == 0)
@@ -309,9 +317,14 @@ public class InsiderTradingTools
                     UsEquityDirectory.MainLine(stock).Ticker
                 );
 
+                var companyName = CompanyNameOf(stock);
+                var displayNames = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    transactions.Select(t => OwnerNameOf(t.InsiderOwner)).Append(companyName)
+                );
                 var sb = new StringBuilder();
                 sb.AppendLine(
-                    $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
+                    $"Recent insider transactions for {displayNames.Name(companyName)} ({UsEquityDirectory.MainLine(stock).Ticker}):"
                 );
                 sb.AppendLine(
                     $"Showing transactions {page.Start + 1}-{page.Start + transactions.Count} of {total}"
@@ -345,7 +358,7 @@ public class InsiderTradingTools
                     "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|---------|--------|"
                 );
                 var rows = transactions
-                    .Select(t => Row(t, splits, holdings.GetValueOrDefault(t.Id)))
+                    .Select(t => Row(t, splits, holdings.GetValueOrDefault(t.Id), displayNames))
                     .ToList();
                 for (var index = 0; index < rows.Count; index++)
                 {
@@ -356,8 +369,12 @@ public class InsiderTradingTools
                         t.SecurityKind.NameForHumans()
                     );
                     var holding = MarkdownTable.EscapeCell(row.Holding, "-");
+                    var insider =
+                        row.Insider == row.FiledInsiderName
+                            ? row.Insider
+                            : MarkdownTable.EscapeCell(row.Insider);
                     sb.AppendLine(
-                        $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {holding} | {row.Plan} |"
+                        $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {holding} | {row.Plan} |"
                     );
                 }
 
@@ -376,7 +393,7 @@ public class InsiderTradingTools
 
                 McpResultCapture.Record(
                     new InsiderTransactionsCapture(
-                        stock.Name,
+                        displayNames.Name(companyName),
                         UsEquityDirectory.MainLine(stock).Ticker,
                         rows,
                         page.Start,
@@ -384,6 +401,9 @@ public class InsiderTradingTools
                         page.StartsMidDay,
                         page.EndsMidDay
                     )
+                    {
+                        FiledCompanyName = stock.Name,
+                    }
                 );
                 return sb.ToString();
             },
@@ -524,9 +544,14 @@ public class InsiderTradingTools
                 if (ranked.Count == 0)
                     return $"No insider ownership data found for {UsEquityDirectory.MainLine(stock).Ticker}.";
 
+                var company = CompanyNameOf(stock);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    ranked.Select(p => OwnerNameOf(p.Anchor.InsiderOwner)).Append(company)
+                );
                 var sb = new StringBuilder();
                 sb.AppendLine(
-                    $"Insider ownership summary for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
+                    $"Insider ownership summary for {names.Name(company)} ({UsEquityDirectory.MainLine(stock).Ticker}):"
                 );
                 sb.AppendLine($"Showing {ranked.Count} insiders with most recent data");
                 sb.AppendLine(
@@ -550,7 +575,11 @@ public class InsiderTradingTools
                         var latest = p.LatestActivity;
                         var lastType = InsiderTransactionTypeLabel.Of(latest.TransactionCode);
                         var total = McpFormat.WholeNumber(p.DirectShares + p.IndirectShares);
-                        return $"| {p.Anchor.InsiderOwner.Name} | {role} | {McpFormat.WholeNumber(p.DirectShares)} | {McpFormat.WholeNumber(p.IndirectShares)} | {total} | {lastType} | {latest.TransactionDate:yyyy-MM-dd} |";
+                        var owner = p.Anchor.InsiderOwner;
+                        var name = names.Name(OwnerNameOf(owner));
+                        if (name != owner.Name)
+                            name = MarkdownTable.EscapeCell(name);
+                        return $"| {name} | {role} | {McpFormat.WholeNumber(p.DirectShares)} | {McpFormat.WholeNumber(p.IndirectShares)} | {total} | {lastType} | {latest.TransactionDate:yyyy-MM-dd} |";
                     }
                 );
 
@@ -640,6 +669,13 @@ public class InsiderTradingTools
                 if (filings.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {totalCount} Form 144 notices match; lower offset.";
 
+                var company = CompanyNameOf(stock);
+                var sellerNames = await NoticeSellerNames(filings);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    sellerNames.Values.Append(company)
+                );
+
                 // Each Form 144 is an as-filed notice: the proposed Shares pair with the
                 // notice's own Aggregate Market Value, so both stay exactly as reported. The
                 // list is ordered by filing date, not by an adjusted quantity, so a filed share
@@ -659,7 +695,7 @@ public class InsiderTradingTools
                     UsEquityDirectory.MainLine(stock).Ticker
                 );
                 var result = MarkdownTable.Start(
-                    $"Recent proposed sales (Form 144) for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):",
+                    $"Recent proposed sales (Form 144) for {names.Name(company)} ({UsEquityDirectory.MainLine(stock).Ticker}):",
                     $"Showing notices {offset + 1}-{offset + filings.Count} of {totalCount}, newest first",
                     "| Filed | Seller | Relationship | Shares | Market Value | % Outstanding | Approx. Sale Date | Broker | Remarks |",
                     "|-------|--------|--------------|--------|--------------|---------------|-------------------|--------|---------|"
@@ -689,7 +725,12 @@ public class InsiderTradingTools
                                 ),
                                 UsEquityDirectory.MainLine(stock).Security.SharesOutstanding
                             );
-                        return $"| {f.FilingDate:yyyy-MM-dd} | {MarkdownTable.EscapeCell(f.SellerName, "-")} | {MarkdownTable.EscapeCell(f.RelationshipToIssuer, "-")} | {McpFormat.WholeNumber(f.SharesToBeSold)} | ${McpFormat.WholeNumber(f.AggregateMarketValue)} | {percentOfOutstanding} | {approxSaleDate} | {MarkdownTable.EscapeCell(f.BrokerName, "-")} | {MarkdownTable.EscapeCell(f.Remarks, "-")} |";
+                        var seller = sellerNames.TryGetValue(f.Id, out var request)
+                            ? names.Name(request)
+                            : f.SellerName;
+                        if (seller != f.SellerName)
+                            seller = $"{seller} (filed as {f.SellerName})";
+                        return $"| {f.FilingDate:yyyy-MM-dd} | {MarkdownTable.EscapeCell(seller, "-")} | {MarkdownTable.EscapeCell(f.RelationshipToIssuer, "-")} | {McpFormat.WholeNumber(f.SharesToBeSold)} | ${McpFormat.WholeNumber(f.AggregateMarketValue)} | {percentOfOutstanding} | {approxSaleDate} | {MarkdownTable.EscapeCell(f.BrokerName, "-")} | {MarkdownTable.EscapeCell(f.Remarks, "-")} |";
                     }
                 );
 
@@ -750,10 +791,52 @@ public class InsiderTradingTools
             .ToDictionary(entry => entry.Key, entry => entry.Value);
     }
 
+    private async Task<Dictionary<Guid, DisplayNameRequest>> NoticeSellerNames(
+        IReadOnlyList<Form144Filing> filings
+    )
+    {
+        if (_displayNameSource == null)
+            return [];
+        var notices = filings
+            .Select(filing =>
+                (Filing: filing, Cik: McpDisplayNames.PaddedOwnerCik(filing.FilerCik))
+            )
+            .Where(notice =>
+                notice.Cik != null && !string.IsNullOrWhiteSpace(notice.Filing.SellerName)
+            )
+            .ToList();
+        if (notices.Count == 0)
+            return [];
+        var ownerNames = await _ownerRepository
+            .GetByOwnerCiks(notices.Select(notice => notice.Cik).Distinct())
+            .Select(owner => new { owner.OwnerCik, owner.Name })
+            .ToDictionaryAsync(owner => owner.OwnerCik, owner => owner.Name);
+        return notices.ToDictionary(
+            notice => notice.Filing.Id,
+            notice =>
+                (DisplayNameRequest)
+                    new DisplayNameRequest.InsiderOwner(
+                        notice.Cik,
+                        ownerNames.GetValueOrDefault(notice.Cik),
+                        notice.Filing.SellerName
+                    )
+        );
+    }
+
+    private static DisplayNameRequest CompanyNameOf(EquityIssuer issuer) =>
+        new DisplayNameRequest.Company(issuer.Id, issuer.Name);
+
+    private static DisplayNameRequest OwnerNameOf(InsiderOwner owner) =>
+        new DisplayNameRequest.InsiderOwner(
+            McpDisplayNames.PaddedOwnerCik(owner.OwnerCik),
+            owner.Name
+        );
+
     private static InsiderTransactionRow Row(
         InsiderTransaction t,
         IReadOnlyList<StockSplit> splits,
-        string holding
+        string holding,
+        McpDisplayNames names
     )
     {
         var role = InsiderRoleLabel.Of(t.InsiderOwner, t.OwnerRelationship);
@@ -778,7 +861,7 @@ public class InsiderTradingTools
         return new InsiderTransactionRow(
             t.TransactionDate,
             t.FilingDate,
-            t.InsiderOwner.Name,
+            names.Name(OwnerNameOf(t.InsiderOwner)),
             role,
             type,
             t.TransactionCode is TransactionCode.Purchase or TransactionCode.Sale,
@@ -796,7 +879,10 @@ public class InsiderTradingTools
             plan,
             holding,
             t.SecurityKind
-        );
+        )
+        {
+            FiledInsiderName = t.InsiderOwner.Name,
+        };
     }
 
     private static string FormatPercentOfOutstanding(long sharesToBeSold, long sharesOutstanding)
@@ -859,6 +945,17 @@ public class InsiderTradingTools
                         .ToListAsync()
                 ).ToDictionary(t => t.InsiderOwnerId);
 
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    insiders
+                        .Select(OwnerNameOf)
+                        .Concat(
+                            latestByOwner
+                                .Values.Select(t => t.Issuer)
+                                .OfType<EquityIssuer>()
+                                .Select(CompanyNameOf)
+                        )
+                );
                 var sb = new StringBuilder();
                 sb.AppendLine($"Insiders matching '{query}':");
                 sb.AppendLine();
@@ -873,18 +970,28 @@ public class InsiderTradingTools
                             insider,
                             latestByOwner.GetValueOrDefault(insider.Id)?.OwnerRelationship
                         );
-                        var company =
+                        var company = "-";
+                        if (
                             latestByOwner.TryGetValue(insider.Id, out var transaction)
-                            && transaction.Issuer != null
-                                ? $"{transaction.Issuer.Name} ({UsEquityDirectory.MainLine(transaction.Issuer)?.Ticker})"
-                                : "-";
+                            && transaction.Issuer is { } issuer
+                        )
+                        {
+                            var issuerName = names.Name(CompanyNameOf(issuer));
+                            if (issuerName != issuer.Name)
+                                issuerName = MarkdownTable.EscapeCell(issuerName);
+                            company =
+                                $"{issuerName} ({UsEquityDirectory.MainLine(issuer)?.Ticker})";
+                        }
                         var location = string.Join(
                             ", ",
                             new[] { insider.City, insider.StateOrCountry }.Where(s =>
                                 !string.IsNullOrEmpty(s)
                             )
                         );
-                        return $"| {insider.Name} | {insider.OwnerCik} | {role} | {company} | {location} |";
+                        var name = names.Name(OwnerNameOf(insider));
+                        if (name != insider.Name)
+                            name = MarkdownTable.EscapeCell(name);
+                        return $"| {name} | {insider.OwnerCik} | {role} | {company} | {location} |";
                     }
                 );
 

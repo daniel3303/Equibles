@@ -18,6 +18,7 @@ using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -90,6 +91,119 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             .Should()
             .Contain("| BBBF | Verified Beta Fund |")
             .And.Contain("| AAAF | Alpha Growth Fund |");
+    }
+
+    [Fact]
+    public async Task GetInstitutionPortfolio_CompanyDisplayNamesKeepTheSeriesAndCardLabels()
+    {
+        var trust = EquityIssuerSeed.Create(
+            Ticker: "AAAF",
+            Name: "UMBRELLA TRUST",
+            Cik: "0000000501"
+        );
+        var company = EquityIssuerSeed.Create(Ticker: "ACME", Name: "ACME INC", Cik: "0000000502");
+        var holder = new InstitutionalHolder { Cik = "601", Name = "FIRST MANAGER" };
+        DbContext.AddRange(trust, company, holder);
+        DbContext.AddRange(
+            Series(trust, "S000000001", "Alpha Growth Fund", "AAAF"),
+            Holding(trust, holder, Quarter, "AAAF"),
+            Holding(company, holder, Quarter, "ACME")
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var issuerRequest = new DisplayNameRequest.Company(company.Id, company.Name);
+        var holderRequest = new DisplayNameRequest.InstitutionalHolder(holder.Cik, holder.Name);
+        var source = Substitute.For<IDisplayNameSource>();
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [issuerRequest] = "Acme Inc.",
+                    [holderRequest] = "First Manager",
+                    [new DisplayNameRequest.Company(trust.Id, trust.Name)] = "Umbrella Trust",
+                }
+            );
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut(displayNameSource: source).GetInstitutionPortfolio(holder.Cik);
+
+        var capture = scope.Get<InstitutionPortfolioCapture>();
+        capture.HolderName.Should().Be("First Manager");
+        capture.Holder.Name.Should().Be(holder.Name);
+        var fund = capture.Rows.Single(row => row.ListedTicker == "AAAF");
+        fund.CompanyName.Should().Be("Alpha Growth Fund");
+        fund.FiledIssuerName.Should().Be(trust.Name);
+        var equity = capture.Rows.Single(row => row.ListedTicker == "ACME");
+        equity.CompanyName.Should().Be("Acme Inc.");
+        equity.FiledIssuerName.Should().Be(company.Name);
+        result
+            .Should()
+            .Contain("Portfolio of First Manager")
+            .And.Contain("| AAAF | Alpha Growth Fund |")
+            .And.Contain("| ACME | Acme Inc. |");
+        await source
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 2
+                    && items.Contains(issuerRequest)
+                    && items.Contains(holderRequest)
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        source.ReceivedCalls().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task GetInstitutionPortfolio_ProvedFundNameEqualToIssuer_IsNotADisplayName()
+    {
+        var fund = EquityIssuerSeed.Create(Ticker: "SOLO", Name: "Solo Trust", Cik: "0000000501");
+        var holder = new InstitutionalHolder { Cik = "601", Name = "FIRST MANAGER" };
+        DbContext.AddRange(fund, holder);
+        DbContext.AddRange(
+            Series(fund, "S000000001", "Solo Trust", "SOLO"),
+            Holding(fund, holder, PriorQuarter, "SOLO"),
+            Holding(fund, holder, Quarter, "SOLO")
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var fundRequest = new DisplayNameRequest.Company(fund.Id, fund.Name);
+        var holderRequest = new DisplayNameRequest.InstitutionalHolder(holder.Cik, holder.Name);
+        var source = Substitute.For<IDisplayNameSource>();
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [fundRequest] = "Renamed Trust",
+                    [holderRequest] = "First Manager",
+                }
+            );
+
+        var portfolio = await Sut(displayNameSource: source).GetInstitutionPortfolio(holder.Cik);
+        var activity = await Sut(displayNameSource: source)
+            .GetInstitutionQuarterlyActivity(holder.Cik);
+
+        portfolio.Should().Contain("| SOLO | Solo Trust |").And.NotContain("Renamed Trust");
+        activity.Should().Contain("| SOLO | Solo Trust |").And.NotContain("Renamed Trust");
+        await source
+            .Received(2)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 1 && items.Contains(holderRequest)
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        source.ReceivedCalls().Should().HaveCount(2);
     }
 
     [Theory]
@@ -195,10 +309,16 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             .ToArray();
         var names = await resolver.Resolve([primary, explicitPrimary, .. unproved]);
 
-        names[primary].Should().Be("Current Series");
-        names[explicitPrimary].Should().Be("Current Series");
+        names[primary].Name.Should().Be("Current Series");
+        names[primary].IsFund.Should().BeTrue();
+        names[explicitPrimary].Name.Should().Be("Current Series");
+        names[explicitPrimary].IsFund.Should().BeTrue();
         foreach (var key in unproved)
-            names.Should().ContainKey(key).WhoseValue.Should().BeNull();
+        {
+            names.Should().ContainKey(key);
+            names[key].Name.Should().BeNull();
+            names[key].IsFund.Should().BeTrue();
+        }
     }
 
     [Fact]
@@ -271,7 +391,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
 
     private InstitutionalHoldingsTools Sut(
         EquiblesFinancialDbContext db = null,
-        IListedProductNameSource productNames = null
+        IListedProductNameSource productNames = null,
+        IDisplayNameSource displayNameSource = null
     )
     {
         db ??= DbContext;
@@ -287,7 +408,8 @@ public class InstitutionalHoldingsToolsFundSeriesNameTests(ParadeDbFixture fixtu
             ErrorManager,
             NullLogger<InstitutionalHoldingsTools>(),
             fundSeriesRepository: new FundSeriesRepository(db),
-            productNameSource: productNames
+            productNameSource: productNames,
+            displayNameSource: displayNameSource
         );
     }
 

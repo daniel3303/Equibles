@@ -28,4 +28,8 @@ public sealed record InsiderTransactionRow(
     string Plan,
     string Holding = null,
     InsiderSecurityKind SecurityKind = InsiderSecurityKind.Unknown
-);
+)
+{
+    /// <summary>The owner name on file, before display-name resolution.</summary>
+    public string FiledInsiderName { get; init; } = Insider;
+}

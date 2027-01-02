@@ -6,8 +6,10 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp.Contracts;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using NSubstitute;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -36,6 +38,68 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
 
     public InstitutionalHoldingsToolsPerSecurityRankingTests(ParadeDbFixture fixture)
         : base(fixture) { }
+
+    [Fact]
+    public async Task GetMostHeldStocks_DisplayNameBatchCoversTheCompaniesOnThePage()
+    {
+        var recorded = new RecordedMostHeldQuarter();
+        await SeedRanked(recorded);
+        await using var read = Fixture.CreateDbContext();
+        var nvidia = new DisplayNameRequest.Company(
+            recorded.Listing("NVDA").Security.EquityIssuerId,
+            "NVIDIA Corp"
+        );
+        var alphabet = new DisplayNameRequest.Company(
+            recorded.Listing("GOOGL").Security.EquityIssuerId,
+            "Alphabet Inc."
+        );
+        var spy = recorded.Listing("SPY");
+        var companyNames = Substitute.For<IDisplayNameSource>();
+        companyNames
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [nvidia] = "Nvidia Corporation",
+                    [
+                        new DisplayNameRequest.Company(
+                            spy.Security.EquityIssuerId,
+                            "SPDR S&P 500 ETF Trust"
+                        )
+                    ] = "Trust Name",
+                }
+            );
+        var productNames = Substitute.For<IListedProductNameSource>();
+        productNames
+            .ResolveExchangeTraded(
+                Arg.Any<IReadOnlyCollection<Guid>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new Dictionary<Guid, string> { [spy.Id] = "S&P 500 Exchange-Traded Fund" });
+
+        var sut = NewSut(read, companyNames, productNames);
+        var rows = Rows(await sut.GetMostHeldStocks(maxResults: 3));
+
+        rows.Select(row => (row[1], row[2], row[3]))
+            .Should()
+            .Equal(
+                ("NVDA", "Nvidia Corporation", "12"),
+                ("GOOGL", "Alphabet Inc.", "10"),
+                ("SPY", "S&P 500 Exchange-Traded Fund", "9")
+            );
+        await companyNames
+            .Received(1)
+            .Resolve(
+                Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
+                    items.Count == 2 && items.Contains(nvidia) && items.Contains(alphabet)
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        companyNames.ReceivedCalls().Should().ContainSingle();
+    }
 
     [Fact]
     public async Task GetMostHeldStocks_RecordedBooks_RanksEachFundOnItsOwnHolders()
@@ -329,7 +393,11 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
             .Select(line => line.Trim().Trim('|').Split('|').Select(cell => cell.Trim()).ToArray())
             .ToList();
 
-    private InstitutionalHoldingsTools NewSut(EquiblesFinancialDbContext context) =>
+    private InstitutionalHoldingsTools NewSut(
+        EquiblesFinancialDbContext context,
+        IDisplayNameSource displayNameSource = null,
+        IListedProductNameSource productNameSource = null
+    ) =>
         new(
             new InstitutionalHoldingRepository(context),
             new InstitutionalHolderRepository(context),
@@ -341,6 +409,8 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
             ),
             ErrorManager,
             NullLogger<InstitutionalHoldingsTools>(),
-            fundSeriesRepository: new FundSeriesRepository(context)
+            fundSeriesRepository: new FundSeriesRepository(context),
+            productNameSource: productNameSource,
+            displayNameSource: displayNameSource
         );
 }
