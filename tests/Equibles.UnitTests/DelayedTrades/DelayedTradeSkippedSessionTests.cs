@@ -768,9 +768,9 @@ public class DelayedTradeSkippedSessionTests : IDisposable
         restarted.LastError(Paris).Should().BeNull();
         Errors(db)
             .Should()
-            .ContainSingle(error =>
-                error.Context == $"DelayedTradesFallback({Paris.Code})"
-                && error.Message.Contains("skipped 2026-12-24")
+            .NotContain(
+                error => error.Context == $"DelayedTradesFallback({Paris.Code})",
+                "the returned file settled the session whole"
             );
     }
 

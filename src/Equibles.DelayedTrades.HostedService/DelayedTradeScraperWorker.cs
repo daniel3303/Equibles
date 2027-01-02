@@ -666,8 +666,6 @@ public class DelayedTradeScraperWorker(
                             servedSession > entry.SessionDate
                                 ? $"skipped {entry.SessionDate:yyyy-MM-dd}"
                                 : "is stale";
-                        var message =
-                            $"{market.Code} previous-session file {cause} (served {FormatSession(servedSession)}); settled {entry.SessionDate:yyyy-MM-dd} from kept closing file ({completeness}).";
                         logger.LogWarning(
                             "{Market} previous-session file {Cause} (served {Served}); settled {Session} from kept closing file ({Completeness})",
                             market.Code,
@@ -676,12 +674,15 @@ public class DelayedTradeScraperWorker(
                             entry.SessionDate,
                             completeness
                         );
-                        await errorReporter.Report(
-                            ErrorSource.DelayedTradeScraper,
-                            $"DelayedTradesFallback({market.Code})",
-                            message,
-                            null
-                        );
+                        // A whole kept file leaves nothing of the session missing, and StaleNotice still marks the market
+                        // until the venue's own file arrives: only a partial settle is an error.
+                        if (!result.IsWhole)
+                            await errorReporter.Report(
+                                ErrorSource.DelayedTradeScraper,
+                                $"DelayedTradesFallback({market.Code})",
+                                $"{market.Code} previous-session file {cause} (served {FormatSession(servedSession)}); settled {entry.SessionDate:yyyy-MM-dd} from kept closing file ({completeness}).",
+                                null
+                            );
                         break;
                     case DelayedTradeSettleOutcome.AlreadyImported:
                         state.OwedSessions.Remove(entry.SessionDate);
