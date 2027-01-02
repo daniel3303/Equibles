@@ -149,7 +149,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         {
             _commands.Texts.Clear();
             await BankTopLineFacts.LoadProofs(new StatementFactRepository(Reads), issuers);
-            return _commands.Texts.Count(text => text.Contains("\"ReportedFinancialStatement\""));
+            return _commands.Texts.Count(StatementCommands.LoadsStatements);
         }
     }
 
@@ -487,15 +487,11 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             return (
                 results,
                 (
-                    _commands.Texts.Count(IsStatementRead),
-                    _commands.Texts.Count(sql =>
-                        sql.Contains("FROM \"Document\"") && !IsStatementRead(sql)
-                    )
+                    _commands.Texts.Count(StatementCommands.LoadsStatements),
+                    _commands.Texts.Count(StatementCommands.LoadsOnlyDocuments)
                 )
             );
         }
-
-        static bool IsStatementRead(string sql) => sql.Contains("\"ReportedFinancialStatement\"");
 
         void AssertOrdinary(BankTopLineFacts.ProofReading reading) =>
             AssertProvision(reading, ordinary.Id, ("AFTER", 140_356_000m), ("PROV2", 6_087_000m));

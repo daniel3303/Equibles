@@ -168,7 +168,7 @@ public class FinancialFactRepositoryQueryTranslationTests
                 );
             where.Should().MatchRegex(@"\.""PeriodStart"" = \w+\.""PeriodStart""");
             where.Should().MatchRegex(@"\.""PeriodEnd"" = \w+\.""PeriodEnd""");
-            where
+            WithoutStatementLookup(where)
                 .Should()
                 .NotContain(" OR ", "a per-row OR joined the concept table and ran 35 s on prod");
             foreach (
@@ -300,28 +300,93 @@ public class FinancialFactRepositoryQueryTranslationTests
             where.Should().NotContain(" OR ");
         }
 
-        // Batch read uses `all.Any` for the expense-total probe, so @issuerIds appears only on
-        // outer `f` and the mistag candidate `c` — never repeated inside the `EXISTS` probe.
-        var batchWhere = WhereClause(
-            repository.GetConsolidatedByIssuerIds(issuerIds, [income]).ToQueryString()
+        // Batch read uses `all.Any` for the first probe, so @issuerIds appears only on outer `f` and
+        // each verdict's candidate `c`, never repeated inside an `EXISTS` probe. The cold path keeps
+        // the FinancialConcept subquery and repeats @issuerIds inside each verdict's first probe. A US
+        // operating income carries one verdict, an IFRS one both.
+        var ifrsIncome = allMistagKeys.Single(k =>
+            k.Taxonomy == FactTaxonomy.IfrsFull && k.Tag == "ProfitLossFromOperatingActivities"
         );
-        System
-            .Text.RegularExpressions.Regex.Matches(batchWhere, @"= ANY \(@issuerIds\)")
-            .Count.Should()
-            .Be(2);
+        foreach (
+            var (line, warmFilters, coldFilters) in new[] { (income, 2, 3), (ifrsIncome, 3, 5) }
+        )
+        {
+            IssuerFilters(repository, line).Should().Be(warmFilters);
+            var cold = new FinancialFactRepository(ctx);
+            WhereClause(cold.GetConsolidatedByIssuerIds(issuerIds, [line]).ToQueryString())
+                .Should()
+                .Contain("\"FinancialConcept\"");
+            IssuerFilters(cold, line).Should().Be(coldFilters);
+        }
 
-        // Cold/fallback path keeps the FinancialConcept subquery and repeats @issuerIds inside the
-        // consolidated expense-total probe.
-        var coldWhere = WhereClause(
-            new FinancialFactRepository(ctx)
-                .GetConsolidatedByIssuerIds(issuerIds, [income])
-                .ToQueryString()
-        );
-        coldWhere.Should().Contain("\"FinancialConcept\"");
-        System
-            .Text.RegularExpressions.Regex.Matches(coldWhere, @"= ANY \(@issuerIds\)")
-            .Count.Should()
-            .Be(3);
+        int IssuerFilters(FinancialFactRepository reads, ConceptKey line) =>
+            System
+                .Text.RegularExpressions.Regex.Matches(
+                    WhereClause(
+                        reads.GetConsolidatedByIssuerIds(issuerIds, [line]).ToQueryString()
+                    ),
+                    @"= ANY \(@issuerIds\)"
+                )
+                .Count;
+    }
+
+    // The before-depreciation verdict reads the filed statements and who owns them. It can refuse an
+    // IFRS operating income alone, so a read that names other lines never plans it, while one that
+    // names a US operating income keeps the expense-total verdict.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetConsolidated_ReadsStatementsOnlyWhereAnIfrsOperatingIncomeCanBeRead(
+        bool warm
+    )
+    {
+        var keys = AllMistagConceptKeys();
+        ConceptKey Line(FactTaxonomy taxonomy, string tag) =>
+            keys.Single(k => k.Taxonomy == taxonomy && k.Tag == tag);
+        var us = Line(FactTaxonomy.UsGaap, "OperatingIncomeLoss");
+        var ifrs = Line(FactTaxonomy.IfrsFull, "ProfitLossFromOperatingActivities");
+        var revenue = Line(FactTaxonomy.UsGaap, "Revenues");
+        var assets = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "Assets");
+        using var catalog = await WarmCatalog(keys);
+        using var ctx = CreateContext();
+        var repository = warm
+            ? new FinancialFactRepository(ctx, catalog)
+            : new FinancialFactRepository(ctx);
+
+        foreach (
+            var (lines, verdict, statements) in new (ConceptKey[], bool, bool)[]
+            {
+                (null, true, true),
+                ([], true, true),
+                ([ifrs], true, true),
+                ([us, ifrs], true, true),
+                ([assets, ifrs], true, true),
+                ([us], true, false),
+                ([us, revenue], true, false),
+                ([revenue], false, false),
+                ([assets], false, false),
+            }
+        )
+        {
+            foreach (
+                var sql in new[]
+                {
+                    repository.GetConsolidatedByIssuerId(Stock.Id, lines).ToQueryString(),
+                    repository.GetConsolidatedByIssuerIds([Stock.Id], lines).ToQueryString(),
+                }
+            )
+            {
+                var names = lines == null ? "no list" : string.Join(", ", lines.Select(l => l.Tag));
+                var where = WhereClause(sql);
+                where.Contains(" THEN f.\"Id\" NOT IN (").Should().Be(verdict, names);
+                // The line that proves a figure is an expense total stays wherever the verdict does.
+                (warm ? sql.Contains("@totalIds") : sql.Contains("'CostsAndExpenses'"))
+                    .Should()
+                    .Be(verdict, names);
+                where.Contains("\"ReportedFinancialStatement\"").Should().Be(statements, names);
+                where.Contains("\"IssuerCoverStatement\"").Should().Be(statements, names);
+            }
+        }
     }
 
     [Fact]
@@ -393,7 +458,7 @@ public class FinancialFactRepositoryQueryTranslationTests
             .Ids(
                 consolidated,
                 facts,
-                new OperatingIncomeMistagConceptIds([Guid.NewGuid()], [], [], [])
+                new OperatingIncomeMistagConceptIds { IncomeIds = [Guid.NewGuid()] }
             )
             .ToQueryString();
 
@@ -444,6 +509,30 @@ public class FinancialFactRepositoryQueryTranslationTests
     }
 
     // The predicate alone: the projection lists every column, stamp included.
+    // The read without the one condition that looks into the filed statements, which has the
+    // ownership rule's own terms and runs for a single filing at a time.
+    private static string WithoutStatementLookup(string where)
+    {
+        var statements = where.IndexOf("\"ReportedFinancialStatement\"", StringComparison.Ordinal);
+        statements.Should().BeGreaterThan(-1);
+        var start = where.LastIndexOf("EXISTS (", statements, StringComparison.Ordinal);
+        var end = where.IndexOf('(', start);
+        for (var depth = 0; ; end++)
+        {
+            depth += where[end] switch
+            {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            if (depth == 0)
+                break;
+        }
+        var rest = where[..start] + where[(end + 1)..];
+        rest.Should().NotContain("\"ReportedFinancialStatement\"");
+        return rest;
+    }
+
     private static string WhereClause(string sql)
     {
         var flat = System.Text.RegularExpressions.Regex.Replace(sql, @"\s+", " ");

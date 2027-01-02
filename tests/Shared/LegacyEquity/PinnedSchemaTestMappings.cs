@@ -18,6 +18,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
 
     protected virtual bool HasPreviousPresentation => false;
     protected virtual bool HasFinancialFactSource => false;
+    protected virtual bool HasReportedStatementOwnership => false;
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -117,8 +118,13 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
 
         // Added by AddReportedStatementOwnership.
-        builder.Entity<Document>().Ignore(document => document.ReportedStatementsOwnershipKey);
-        builder.Entity<ReportedFinancialStatement>().Ignore(statement => statement.OwnershipKey);
+        if (!HasReportedStatementOwnership)
+        {
+            builder.Entity<Document>().Ignore(document => document.ReportedStatementsOwnershipKey);
+            builder
+                .Entity<ReportedFinancialStatement>()
+                .Ignore(statement => statement.OwnershipKey);
+        }
 
         // Added by 20261010015440_AddListingActivityConcentrationColumns.
         builder.Entity<StockQuarterlyListingActivity>().Ignore(row => row.CurrentValue);

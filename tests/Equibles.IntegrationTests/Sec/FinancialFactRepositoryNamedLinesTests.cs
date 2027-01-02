@@ -125,6 +125,7 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
     public async Task Consolidated_OfNamedLinesWithWarmCatalog_MatchesColdFallbackAcrossRepositoriesAndKnownOn()
     {
         var (issuerId, lines) = await Seed();
+        await AddConceptsNoAliasNames(lines);
         using var catalog = await WarmCatalogAsync();
         var cold = new FinancialFactRepository(DbContext);
         var warm = new FinancialFactRepository(DbContext, catalog);
@@ -213,6 +214,18 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         });
         _ = await catalog.GetSnapshotAsync();
         return catalog;
+    }
+
+    // The operating-income check also reads standard concepts no alias names, and binds ids only
+    // from a catalog that holds them all. Definitions alone: no filing here states them.
+    private async Task AddConceptsNoAliasNames(IReadOnlyCollection<ConceptKey> lines)
+    {
+        DbContext.AddRange(
+            OperatingIncomeMistag
+                .StandardConceptPairs.Except(lines.Select(line => (line.Taxonomy, line.Tag)))
+                .Select(pair => Concept(pair.Taxonomy, pair.Tag))
+        );
+        await DbContext.SaveChangesAsync();
     }
 
     private async Task<(Guid IssuerId, List<ConceptKey> Lines)> Seed()

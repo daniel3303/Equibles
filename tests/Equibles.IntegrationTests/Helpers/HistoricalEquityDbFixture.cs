@@ -12,15 +12,16 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     protected override string MigrationTarget =>
         "20260913025100_PreserveHoldingObservationIdentity";
     protected override bool IncludeLegacyMappings => true;
-    protected override IModuleConfiguration HistoricalMappings => new FactSourceMappings();
+    protected override IModuleConfiguration HistoricalMappings => new ConsolidatedFactMappings();
 
-    // Consolidated reads filter on Source. Only this fixture adds it to the historical
-    // schema, so its cached model must be distinct from the shared historical model.
-    private sealed class FactSourceMappings : HistoricalSchemaTestMappings
+    // Consolidated reads filter on fact source and statement ownership. Only this fixture
+    // adds both to the historical schema, so it needs a distinct cached model.
+    private sealed class ConsolidatedFactMappings : HistoricalSchemaTestMappings
     {
-        internal FactSourceMappings() { }
+        internal ConsolidatedFactMappings() { }
 
         protected override bool HasFinancialFactSource => true;
+        protected override bool HasReportedStatementOwnership => true;
     }
 
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
@@ -88,6 +89,34 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"IsLimitedScope\" boolean NOT NULL DEFAULT false;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"TitleKind\" integer NULL;"
         + """
+            ALTER TABLE "Document" ADD COLUMN "ReportedStatementsOwnershipKey" character varying(320) NULL;
+            ALTER TABLE "ReportedFinancialStatement" ADD COLUMN "OwnershipKey" character varying(320) NULL;
+            CREATE TABLE "IssuerCoverStatement" (
+                "Id" uuid PRIMARY KEY,
+                "EquityIssuerId" uuid NOT NULL REFERENCES "EquityIssuer" ("Id"),
+                "DocumentId" uuid UNIQUE NOT NULL REFERENCES "Document" ("Id") ON DELETE CASCADE,
+                "AccessionNumber" character varying(32) NOT NULL,
+                "Form" text NOT NULL,
+                "FiledDate" date NOT NULL,
+                "FileNumber" character varying(32) NULL,
+                "IsShellCompany" boolean NULL,
+                "RegistrantRole" integer NOT NULL DEFAULT 0,
+                "RegistrantMember" character varying(256) NULL
+            );
+            CREATE TABLE "SecSubmissionParty" (
+                "Id" uuid PRIMARY KEY,
+                "AccessionNumber" character varying(20) NOT NULL,
+                "Role" character varying(32) NOT NULL,
+                "Cik" character varying(10) NOT NULL,
+                "BlockOrdinal" integer NOT NULL,
+                "ConformedName" character varying(256) NULL,
+                "FileNumber" character varying(32) NULL,
+                "FilingDate" date NOT NULL,
+                "Form" character varying(32) NOT NULL,
+                "HeaderSource" character varying(256) NOT NULL,
+                "EvidenceDigest" character varying(64) NOT NULL,
+                UNIQUE ("AccessionNumber", "Role", "Cik", "BlockOrdinal")
+            );
             CREATE TABLE "SecArchiveDocument" (
                 "DocumentId" uuid PRIMARY KEY REFERENCES "Document" ("Id") ON DELETE CASCADE,
                 "AccessionNumber" character varying(20) UNIQUE NOT NULL,
