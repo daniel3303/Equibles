@@ -165,7 +165,7 @@ public static class InsiderPositionBalances
     // One filing's rows of one holder in the order that tells its balance. Rows citing other footnotes
     // can be another vehicle under the same name, so each such set is ordered alone and keeps the
     // places it takes by day.
-    private static List<InsiderTransaction> InOrder(
+    internal static List<InsiderTransaction> InOrder(
         IEnumerable<InsiderTransaction> rows,
         HashSet<InsiderTransaction> asListed,
         ref int undecided
@@ -226,12 +226,15 @@ public static class InsiderPositionBalances
 
     // "By Trust" and "Trust" are one holder on any rows; "Trust (1)" and "Trust (2)" are two in the
     // filing that numbers them.
-    private static string HolderKey(InsiderTransaction row, bool severalFilings)
+    internal static string HolderKey(InsiderTransaction row, bool severalFilings)
     {
         var nature = row.NatureOfOwnership;
         var holder = InsiderHolderNames.Holder(nature);
+        // "See footnote (1)" and "See Footnotes" name nobody: balances and footnotes tell them apart.
         if (holder.Length == 0)
-            return InsiderHolderNames.Words(nature);
+            return InsiderHolderNames.PointsAtNotes(InsiderHolderNames.Vehicle(nature))
+                ? PointerKey
+                : InsiderHolderNames.Words(nature);
         return severalFilings ? holder : $"{holder}|{InsiderHolderNames.NoteMarks(nature)}";
     }
 
@@ -255,6 +258,10 @@ public static class InsiderPositionBalances
         var cited = string.Join(", ", marks);
         return stated != null ? $"{stated} ({cited})" : $"Footnotes {cited}";
     }
+
+    /// <summary>The balances rows of one wording run through, each in filing order.</summary>
+    internal static List<List<InsiderTransaction>> Chains(List<InsiderTransaction> rows) =>
+        Chain(rows, out _);
 
     // Each chain is one vehicle's rows in filing order; its last row holds the closing balance.
     private static List<List<InsiderTransaction>> Chain(
@@ -280,7 +287,14 @@ public static class InsiderPositionBalances
             else
             {
                 var before = BalanceBefore(row);
-                var continued = chains.Where(chain => Continues(chain, before)).ToList();
+                // A trade of no shares starts where it ends, so an equal balance proves nothing: under
+                // another footnote it is another vehicle's (two trusts of one size, 0001339076-26-000024).
+                var continued = chains
+                    .Where(chain =>
+                        Continues(chain, before)
+                        && (row.Shares != 0 || chain.Exists(member => FootnoteKey(member) == key))
+                    )
+                    .ToList();
                 target =
                     continued.LastOrDefault(chain =>
                         chain.Any(member => FootnoteKey(member) == key)
@@ -356,8 +370,13 @@ public static class InsiderPositionBalances
         string.IsNullOrEmpty(row.NatureOfOwnership)
         && (row.OwnershipNatureFootnoteIds == null || row.OwnershipNatureFootnoteIds.Count == 0);
 
+    private const string PointerKey = "NOTE";
+
+    // The notes a row cites for its holder, or the numbers in its text where it cites none.
     private static string FootnoteKey(InsiderTransaction row) =>
-        string.Join(',', (row.OwnershipNatureFootnoteIds ?? []).Order(StringComparer.Ordinal));
+        row.OwnershipNatureFootnoteIds is { Count: > 0 } ids
+            ? string.Join(',', ids.Order(StringComparer.Ordinal))
+            : InsiderHolderNames.NoteMarks(row.NatureOfOwnership);
 
     // One balance: its rows in filing order, the row holding its closing balance, and its name.
     private sealed record Balance(

@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="Equibles.InsiderTrading.BusinessLogic" />
     <InternalsVisibleTo Include="Equibles.UnitTests" />
     <InternalsVisibleTo Include="Equibles.IntegrationTests" />
   </ItemGroup>

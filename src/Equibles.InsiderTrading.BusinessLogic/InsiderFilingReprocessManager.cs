@@ -124,10 +124,10 @@ public class InsiderFilingReprocessManager
             .Select(t => t.AccessionNumber)
             .Distinct()
             .CountAsync();
-        var rowlessUnknownFilingCount = await RowlessUnknownCapturedFilings().CountAsync();
+        var rowlessFilingCount = await UnreadRowlessFilings().CountAsync();
         var result = new InsiderFilingReprocessResult
         {
-            Total = staleTransactionFilingCount + rowlessUnknownFilingCount,
+            Total = staleTransactionFilingCount + rowlessFilingCount,
         };
 
         if (result.Total == 0)
@@ -137,7 +137,7 @@ public class InsiderFilingReprocessManager
 
         try
         {
-            await ReprocessRowlessFilingForms(result, onProgress, cancellationToken);
+            await ReprocessRowlessFilings(result, onProgress, cancellationToken);
             // A cancelled run ends here as it does between batches: what it committed is its result.
             if (cancellationToken.IsCancellationRequested)
                 return result;
@@ -172,39 +172,44 @@ public class InsiderFilingReprocessManager
                 if (accessions.Count == 0)
                     continue;
 
-                var done = new HashSet<string>();
-                foreach (var accession in accessions)
+                await using (var turn = await TakeRepairTurn(cancellationToken))
                 {
-                    if (cancellationToken.IsCancellationRequested)
+                    if (turn == null)
                         break;
-                    // Read already, with the family of an earlier filing of this batch.
-                    if (done.Contains(accession))
-                        continue;
-                    try
+                    var done = new HashSet<string>();
+                    foreach (var accession in accessions)
                     {
-                        var step = await RereadFamily(accession, plan, ownersWithAmendments);
-                        result.Add(step.Result);
-                        result.Processed += step.Due.Count;
-                        done.UnionWith(step.Due);
-                        if (step.Held)
-                            failedThisRun.UnionWith(step.Due);
-                    }
-                    catch (Exception ex)
-                    {
-                        // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
-                        // the whole batch. Skip it this run; it's retried on the next.
-                        _logger.LogWarning(
-                            ex,
-                            "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
-                            accession
-                        );
-                        failedThisRun.Add(accession);
-                        result.Failed++;
-                        result.Processed++;
-                    }
-                    finally
-                    {
-                        _dbContext.ChangeTracker.Clear();
+                        if (cancellationToken.IsCancellationRequested)
+                            break;
+                        // Read already, with the family of an earlier filing of this batch.
+                        if (done.Contains(accession))
+                            continue;
+                        try
+                        {
+                            var step = await RereadFamily(accession, plan, ownersWithAmendments);
+                            result.Add(step.Result);
+                            result.Processed += step.Due.Count;
+                            done.UnionWith(step.Due);
+                            if (step.Held)
+                                failedThisRun.UnionWith(step.Due);
+                        }
+                        catch (Exception ex)
+                        {
+                            // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
+                            // the whole batch. Skip it this run; it's retried on the next.
+                            _logger.LogWarning(
+                                ex,
+                                "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
+                                accession
+                            );
+                            failedThisRun.Add(accession);
+                            result.Failed++;
+                            result.Processed++;
+                        }
+                        finally
+                        {
+                            _dbContext.ChangeTracker.Clear();
+                        }
                     }
                 }
 
@@ -235,6 +240,53 @@ public class InsiderFilingReprocessManager
         }
 
         return result;
+    }
+
+    // Names this repair to pg_advisory_lock.
+    private const int RepairLockFamily = 1163282547;
+
+    // The worker and a backoffice run can repair at once. An original and its amendments are judged
+    // against each other's stored rows, so the two take turns, a batch at a time. Null when the run
+    // is cancelled while it waits.
+    private async Task<IAsyncDisposable> TakeRepairTurn(CancellationToken cancellationToken)
+    {
+        var isTaken = false;
+        await _dbContext.Database.OpenConnectionAsync(CancellationToken.None);
+        try
+        {
+            await _dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_lock({RepairLockFamily}, 0)",
+                cancellationToken
+            );
+            isTaken = true;
+            return new RepairTurn(_dbContext);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!isTaken)
+                await _dbContext.Database.CloseConnectionAsync();
+        }
+    }
+
+    private sealed class RepairTurn(EquiblesFinancialDbContext dbContext) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await dbContext.Database.ExecuteSqlAsync(
+                    $"SELECT pg_advisory_unlock({RepairLockFamily}, 0)"
+                );
+            }
+            finally
+            {
+                await dbContext.Database.CloseConnectionAsync();
+            }
+        }
     }
 
     private async Task ClearProvenCrossFamilyClaims(CancellationToken cancellationToken)
@@ -283,13 +335,13 @@ public class InsiderFilingReprocessManager
 
     // Supersession deliberately deletes an original filing's transaction rows but
     // retains its cached XML. Those rowless filings are absent from the parser-version
-    // workset, so stamp their authoritative form family in a separate bounded pass.
-    private IQueryable<InsiderFiling> RowlessUnknownCapturedFilings()
+    // workset, so a separate bounded pass stamps their form family, signers and holding notes.
+    private IQueryable<InsiderFiling> UnreadRowlessFilings()
     {
         return _filingRepository
             .GetAll()
             .Where(f =>
-                f.FilingForm == InsiderOwnershipForm.Unknown
+                (f.FilingForm == InsiderOwnershipForm.Unknown || f.ReportingOwners == null)
                 && f.CaptureStatus == InsiderFilingCaptureStatus.Captured
                 && f.ContentId != null
                 && !_transactionRepository
@@ -299,23 +351,26 @@ public class InsiderFilingReprocessManager
             );
     }
 
-    private async Task ReprocessRowlessFilingForms(
+    private async Task ReprocessRowlessFilings(
         InsiderFilingReprocessResult result,
         Func<InsiderFilingReprocessResult, Task> onProgress,
         CancellationToken cancellationToken
     )
     {
-        var failedThisRun = new HashSet<string>();
+        // Every filing with rows still waits for its own pass, so a batch starts behind the last one
+        // rather than searching for the next rowless filing from the beginning again.
+        var last = "";
         while (!cancellationToken.IsCancellationRequested)
         {
-            var accessions = await RowlessUnknownCapturedFilings()
-                .Where(f => !failedThisRun.Contains(f.AccessionNumber))
+            var accessions = await UnreadRowlessFilings()
+                .Where(f => string.Compare(f.AccessionNumber, last) > 0)
                 .Select(f => f.AccessionNumber)
                 .OrderBy(accession => accession)
                 .Take(BatchSize)
                 .ToListAsync(cancellationToken);
             if (accessions.Count == 0)
                 break;
+            last = accessions[^1];
 
             foreach (var accession in accessions)
             {
@@ -340,17 +395,16 @@ public class InsiderFilingReprocessManager
                     );
                     if (filingForm == InsiderOwnershipForm.Unknown)
                     {
-                        failedThisRun.Add(accession);
                         result.Failed++;
                         continue;
                     }
 
                     filing.FilingForm = filingForm;
+                    InsiderFilingParser.StampHoldingAttribution(filing, root);
                     result.Processed++;
                 }
                 catch (Exception ex)
                 {
-                    failedThisRun.Add(accession);
                     result.Failed++;
                     _logger.LogWarning(
                         ex,

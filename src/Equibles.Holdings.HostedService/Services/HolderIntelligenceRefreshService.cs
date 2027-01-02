@@ -323,6 +323,12 @@ public class HolderIntelligenceRefreshService
                 reportDate,
                 inputs.UndecidedInsiderOrders
             );
+        if (inputs.ContestedInsiderBalances > 0)
+            _logger.LogInformation(
+                "Insider count for {ReportDate}: {Count} balances kept in doubt because another vehicle named in their filing starts from them",
+                reportDate,
+                inputs.ContestedInsiderBalances
+            );
         var signalRows = signals.Build(reportDate, inputs);
         if (reportDate == latest && !measuresTopScored)
             await KeepTopScoreFigures(signalRows, reportDate, cancellationToken);

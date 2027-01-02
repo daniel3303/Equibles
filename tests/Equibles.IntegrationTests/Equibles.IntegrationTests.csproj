@@ -321,6 +321,13 @@
     <ProjectReference Include="..\..\src\Equibles.Messaging\Equibles.Messaging.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Built for the test that starts it as a process; nothing here is compiled against it. -->
+    <ProjectReference
+      Include="..\Equibles.InsiderFilingsReplay\Equibles.InsiderFilingsReplay.csproj"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
     <Compile
       Include="../Shared/RecordedOwnershipFilings.cs"

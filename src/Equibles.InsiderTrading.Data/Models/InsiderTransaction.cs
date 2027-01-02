@@ -54,9 +54,9 @@ public class InsiderTransaction
     /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding; v18
     /// reads dates written with a time zone, whose trades were dropped, and reconciles every original
     /// with its amendments trade by trade, so the re-read restores what an amendment of one trade had
-    /// deleted.
+    /// deleted; v19 keeps beside the notes on a holding the ones that define a short name they use.
     /// </summary>
-    public const int CurrentParserVersion = 18;
+    public const int CurrentParserVersion = 19;
 
     /// <summary>The first parser version that stores who signed a filing and its notes by id.</summary>
     public const int HoldingAttributionParserVersion = 17;

@@ -14,6 +14,7 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.BusinessLogic.Configuration;
 using Equibles.Media.Data.Extensions;
+using Equibles.Media.Repositories;
 using Equibles.Prices.Data.Extensions;
 using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -62,7 +63,10 @@ services.AddEquiblesFinancialDbContext(
     },
     commandTimeout: TimeSpan.FromMinutes(10)
 );
-services.AddAllRepositories();
+
+// The file manager is the one service resolved here, so its repositories are named: AddAllRepositories
+// takes only assemblies already loaded, and nothing in this process has loaded this one yet.
+services.AddRepositoriesFrom(typeof(FileRepository).Assembly);
 services.Configure<FileStorageOptions>(configuration.GetSection("FileStorage"));
 services.AutoWireServicesFrom<FileManager>();
 

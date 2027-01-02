@@ -47,8 +47,13 @@ internal static class InsiderFamilyBalances
     /// The closing rows that count among those the filings of one family close at, given in
     /// <see cref="InFilingOrder"/> each with all of its rows.
     /// </summary>
+    /// <param name="areApart">
+    /// Whether two closings are known to be different holdings although they read alike: their
+    /// footnotes name two vehicles. Null where the notes were not read.
+    /// </param>
     public static InsiderPositionClosings Combine(
-        IReadOnlyList<(List<InsiderTransaction> Closings, List<InsiderTransaction> Rows)> filings
+        IReadOnlyList<(List<InsiderTransaction> Closings, List<InsiderTransaction> Rows)> filings,
+        Func<InsiderTransaction, InsiderTransaction, bool> areApart = null
     )
     {
         var ambiguous = false;
@@ -64,7 +69,16 @@ internal static class InsiderFamilyBalances
                 // was passed on the way.
                 if (earlier.Any(later => StartsFrom(later, row)))
                     continue;
-                var candidates = open.Where(closing => IsSameHolding(closing, row)).ToList();
+                var candidates = open.Where(closing =>
+                        IsSameHolding(closing, row)
+                        // An equal or continued balance is one holding under a corrected name.
+                        && (
+                            IsClose(closing.SharesOwnedAfter, row.SharesOwnedAfter)
+                            || StartsFrom(row, closing)
+                            || areApart?.Invoke(closing, row) != true
+                        )
+                    )
+                    .ToList();
                 if (candidates.Count > 1)
                 {
                     // Several holdings read alike: only one connected by its balance can be meant.

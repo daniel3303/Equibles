@@ -535,6 +535,79 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         }
     }
 
+    private const string AspenDefinition = "Bought by Aspen Capital Fund, L.P. (\"AC\").";
+    private const string AlpineDefinition = "Bought by Alpine Capital Fund, L.P. (\"AC\").";
+    private const string PriceNote = "Sold at several prices.";
+
+    // The restored gift's own note says "held by AC" and defines it. A note no row cites can give AC to
+    // another fund, which leaves the holder unnamed though every row reads the same.
+    [Theory]
+    [InlineData(PriceNote, AspenDefinition, true)]
+    [InlineData(AspenDefinition, AlpineDefinition, true)]
+    [InlineData(AspenDefinition, PriceNote, true)]
+    [InlineData(PriceNote, "Sold at one price.", false)]
+    public async Task Reread_AnUncitedNoteChangesAfterThePlan_HoldsTheFamilyOnlyIfItDefinesAHolder(
+        string planned,
+        string found,
+        bool isHeld
+    )
+    {
+        await Ingest(DirectTrades);
+        await Ingest(DirectTradesAmended);
+        await ReturnToOldState(DirectTrades, DirectTradesAmended);
+        await EditDocument(
+            DirectTrades,
+            root =>
+            {
+                root.Descendants("footnoteId").Remove();
+                var nature = root.Element("nonDerivativeTable")
+                    .Elements()
+                    .ElementAt(4)
+                    .Element("ownershipNature")
+                    .Element("natureOfOwnership");
+                nature.Element("value").Value = "See footnote";
+                nature.Add(new XElement("footnoteId", new XAttribute("id", "F2")));
+                Note(root, "F1").Value = planned;
+                Note(root, "F2").Value =
+                    "Bought by Alder Capital Fund, L.P. (\"AC\"). The shares are held by AC.";
+            }
+        );
+        var (_, plan) = await DryRun();
+        await EditDocument(DirectTrades, root => Note(root, "F1").Value = found);
+        var rows = await AllRows();
+        var notes = await HoldingNotes();
+
+        var result = await Run(plan);
+
+        (result.FamiliesHeld, result.Failed, result.RowsAdded)
+            .Should()
+            .Be(isHeld ? (1, 0, 0) : (0, 0, 6));
+        if (!isHeld)
+            return;
+        Same(await AllRows(), rows);
+        (await HoldingNotes()).Should().BeEquivalentTo(notes, "nothing of a held family is saved");
+        // Shown again as it is now, it goes through.
+        var (_, second) = await DryRun();
+        result = await Run(second);
+        (result.FamiliesHeld, result.Failed, result.RowsAdded).Should().Be((0, 0, 6));
+        (await HoldingNotes()).ContainsKey("F1").Should().Be(found != PriceNote);
+
+        static XElement Note(XElement root, string id) =>
+            root.Element("footnotes").Elements().Single(note => note.Attribute("id").Value == id);
+
+        async Task<Dictionary<string, string>> HoldingNotes()
+        {
+            await using var context = Fixture.CreateDbContext();
+            return (
+                    await context
+                        .Set<InsiderFiling>()
+                        .AsNoTracking()
+                        .SingleAsync(filing => filing.AccessionNumber == DirectTrades)
+                ).HoldingNotes
+                ?? [];
+        }
+    }
+
     // Another writer changes whose shares a row counts between the reading and the commit.
     [Theory]
     [InlineData(DirectTrades, Changed.Class)]

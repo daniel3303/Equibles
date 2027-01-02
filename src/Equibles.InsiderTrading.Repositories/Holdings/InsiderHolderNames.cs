@@ -160,6 +160,9 @@ public static partial class InsiderHolderNames
                 word.Length > 1 && !word.All(char.IsAsciiDigit) && !GenericWords.Contains(word)
             );
 
+    /// <summary>Whether the word describes a kind of holder rather than one holder.</summary>
+    internal static bool IsGeneric(string word) => GenericWords.Contains(word);
+
     /// <summary>Whether a registered name is an entity's rather than a person's.</summary>
     public static bool IsEntity(string normalizedName) => Entity().IsMatch(normalizedName);
 

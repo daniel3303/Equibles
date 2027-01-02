@@ -1,0 +1,1244 @@
+[
+ {"company": "MaxLinear", "shares": 4612521, "lowestShares": 4612521, "filings": [
+  {"accession": "0001288469-25-000015", "filed": "2025-02-24", "owner": "1478340", "balances": [448413, 448413, 295727, 295727, 295727, 295727, 78356, 78356],
+   "owners": [["1478340", "SEENDRIPU KISHORE"]],
+   "notes": {
+    "F11": "Shares held by the Ishan Krishna Seendripu Trust dtd 10/5/09, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F9": "Shares held by the Seendripu Relatives Trust dated 10/5/09, a trust for the benefit of the Reporting Person's parents and siblings, and for which the Reporting Person serves as trustee.",
+    "F13": "Shares held by the Samira Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F14": "Shares held by the IKS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F8": "Shares held by The Seendripu Family Fund, a donor advised fund, for which the Reporting Person serves an advisor.",
+    "F12": "Shares held by the Ishan Krishna Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F10": "Shares held by the Samira Seendripu Trust dtd 10/5/2009, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F15": "Shares held by the SS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F16": "Shares held by the SS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee.",
+    "F17": "Shares held by the IKS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee.",
+    "F2": "The amount reported includes an additional 14,441 shares previously omitted from prior Section 16 filings due to a clerical error.",
+    "F3": "Shares held by the Seendripu Family Trust dated 10/5/09, a trust for the benefit of the Reporting Person and the Reporting Person's spouse, for which the Reporting Person and the Reporting Person's spouse serve as trustees. Includes 104,049 shares transferred from the Kishore V. Seendripu 2022 Annuity Trust A on August 1, 2024 and 104,049 shares transferred from the Rekha S. Seendripu 2022 Annuity Trust A on August 1, 2024.",
+    "F4": "Shares held by the Kishore V. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F5": "Shares held by the Rekha S. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F7": "Shares held by the Rekha S. Seendripu 2022 Annuity Trust B, a grantor retained annuity trust, for which the Reporting Person serves as trustee.",
+    "F6": "Shares held by the Kishore V. Seendripu 2022 Annuity Trust B, a grantor retained annuity trust, for which the Reporting Person serves as trustee."
+   },
+   "rows": [
+    {"date": "2025-02-20", "order": 0, "code": 2, "shares": 8148, "side": 0, "after": 697696, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2025-02-20", "order": 1, "code": 11, "shares": 740035, "side": 0, "after": 740035, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 2, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 3, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 4, "code": 11, "shares": 78356, "side": 0, "after": 78356, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 5, "code": 11, "shares": 78356, "side": 0, "after": 78356, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 6, "code": 11, "shares": 182893, "side": 0, "after": 182893, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 7, "code": 11, "shares": 18920, "side": 0, "after": 18920, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 8, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F10", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 9, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F11", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 10, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F12", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 11, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F13", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 12, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F14", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 13, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F15", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 14, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F16", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 15, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F17", "balanceNotes": ""}
+   ]},
+  {"accession": "0001288469-25-000018", "filed": "2025-03-05", "owner": "1478340", "balances": [896747],
+   "owners": [["1478340", "SEENDRIPU KISHORE"]],
+   "notes": {
+    "F3": "Shares held by the Seendripu Family Trust dated 10/5/09, a trust for the benefit of the Reporting Person and the Reporting Person's spouse, for which the Reporting Person and the Reporting Person's spouse serve as trustees. Includes 78,356 shares transferred from the Kishore V. Seendripu 2022 Annuity Trust B on March 3, 2025 and 78,356 shares transferred from the Rekha S. Seendripu 2022 Annuity Trust B on March 3, 2025.",
+    "F4": "Shares held by the Kishore V. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F5": "Shares held by the Rekha S. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F6": "Shares held by The Seendripu Family Fund, a donor advised fund, for which the Reporting Person serves an advisor.",
+    "F7": "Shares held by the Seendripu Relatives Trust dated 10/5/09, a trust for the benefit of the Reporting Person's parents and siblings, and for which the Reporting Person serves as trustee.",
+    "F8": "Shares held by the Samira Seendripu Trust dtd 10/5/2009, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F9": "Shares held by the Ishan Krishna Seendripu Trust dtd 10/5/09, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F10": "Shares held by the Ishan Krishna Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F11": "Shares held by the Samira Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F12": "Shares held by the IKS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F13": "Shares held by the SS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F14": "Shares held by the SS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee.",
+    "F15": "Shares held by the IKS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee."
+   },
+   "rows": [
+    {"date": "2025-03-03", "order": 0, "code": 5, "shares": 4477, "side": 1, "after": 693219, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 1, "code": 3, "shares": 90111, "side": 0, "after": 857028, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 2, "code": 5, "shares": 90111, "side": 1, "after": 766917, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 3, "code": 11, "shares": 896747, "side": 0, "after": 896747, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 4, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 5, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 6, "code": 11, "shares": 182893, "side": 0, "after": 182893, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 7, "code": 11, "shares": 18920, "side": 0, "after": 18920, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 8, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 9, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 10, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F10", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 11, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F11", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 12, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F12", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 13, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F13", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 14, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F14", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 15, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F15", "balanceNotes": ""}
+   ]},
+  {"accession": "0001478340-26-000008", "filed": "2026-08-18", "owner": "1478340", "balances": [0, 0, 448413, 448413, 295727, 295727],
+   "owners": [["1478340", "SEENDRIPU KISHORE"]],
+   "notes": {
+    "F2": "Shares held by the Ishan Krishna Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F6": "Shares held by the Samira Seendripu Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F19": "Shares held by the Seendripu Family Trust dated 10/5/09, a trust for the benefit of the Reporting Person and the Reporting Person's spouse, for which the Reporting Person and the Reporting Person's spouse serve as trustees.",
+    "F20": "Shares held by the Kishore V. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F21": "Shares held by the Rekha S. Seendripu 2024 Annuity Trust A, a grantor retained annuity trust for the benefit of the Reporting Person, for which the Reporting Person serves as trustee.",
+    "F22": "Shares held by The Seendripu Family Fund, a donor advised fund, for which the Reporting Person serves an advisor.",
+    "F23": "Shares held by the Seendripu Relatives Trust dated 10/5/09, a trust for the benefit of the Reporting Person's parents and siblings, and for which the Reporting Person serves as trustee.",
+    "F24": "Shares held by the Samira Seendripu Trust dtd 10/5/2009, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F25": "Shares held by the Ishan Krishna Seendripu Trust dtd 10/5/2009, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person's sibling serves as trustee. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F26": "Shares held by the IKS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F27": "Shares held by the SS Heritage Trust #2 dtd 07/14/2023, a trust for the benefit of the Reporting Person's child, and of which the trustee is an independent entity. The Reporting Person disclaims Section 16 beneficial ownership of these shares except to the extent of his pecuniary interest therein, if any, and this report shall not be deemed an admission that the Reporting Person is the beneficial owner of such shares for Section 16 or any other purpose.",
+    "F28": "Shares held by the SS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee.",
+    "F29": "Shares held by the IKS Heritage Trust dated July 13, 2020, a trust for the benefit of the Reporting Person's child, and for which the Reporting Person serves as co-trustee."
+   },
+   "rows": [
+    {"date": "2026-08-14", "order": 0, "code": 1, "shares": 35963, "side": 1, "after": 259764, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 1, "code": 1, "shares": 77501, "side": 1, "after": 182263, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 2, "code": 1, "shares": 6536, "side": 1, "after": 175727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 3, "code": 1, "shares": 36743, "side": 1, "after": 258984, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 4, "code": 1, "shares": 77515, "side": 1, "after": 181469, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 5, "code": 1, "shares": 5742, "side": 1, "after": 175727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 6, "code": 1, "shares": 19373, "side": 1, "after": 156354, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 7, "code": 1, "shares": 68482, "side": 1, "after": 87872, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 8, "code": 1, "shares": 72298, "side": 1, "after": 15574, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 9, "code": 1, "shares": 13289, "side": 1, "after": 2285, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 10, "code": 1, "shares": 2285, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 11, "code": 1, "shares": 17766, "side": 1, "after": 157961, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 12, "code": 1, "shares": 68976, "side": 1, "after": 88985, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 13, "code": 1, "shares": 71163, "side": 1, "after": 17822, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 14, "code": 1, "shares": 13919, "side": 1, "after": 3903, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 15, "code": 1, "shares": 3903, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 16, "code": 11, "shares": 924083, "side": 0, "after": 924083, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 17, "code": 11, "shares": 896747, "side": 0, "after": 896747, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F19", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 18, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F20", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 19, "code": 11, "shares": 300000, "side": 0, "after": 300000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F21", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 20, "code": 11, "shares": 182893, "side": 0, "after": 182893, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F22", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 21, "code": 11, "shares": 18920, "side": 0, "after": 18920, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F23", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 22, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F24", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 23, "code": 11, "shares": 448413, "side": 0, "after": 448413, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F25", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 24, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F26", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 25, "code": 11, "shares": 295727, "side": 0, "after": 295727, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F27", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 26, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F28", "balanceNotes": ""},
+    {"date": "2026-08-14", "order": 27, "code": 11, "shares": 250799, "side": 0, "after": 250799, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F29", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Thor Industries", "shares": 1842650, "lowestShares": 1842650, "filings": [
+  {"accession": "0001415889-24-029401", "filed": "2024-12-16", "owner": "1255017", "balances": [30000, 30000, 124000, 133400],
+   "owners": [["1255017", "ORTHWEIN PETER BUSCH"]],
+   "notes": {
+    "F6": "These shares are held for the account of the Adolphus Busch Orthwein Trust for the benefit of the reporting person, of which the reporting person is the trustee and beneficiary.",
+    "F8": "These shares are held by the Peter Orthwein Irrevocable Trust, dated December 3, 2020, for the benefit of the reporting person's descendants. The reporting person is the settlor of the trust. An unaffiliated third-party serves as the trustee of the trust, but the reporting person retains certain investment control over the reported shares.",
+    "F5": "These shares are held for the account of the Adolphus Bush Orthwein Trust for the benefit of the reporting person's children. The reporting person is the trustee of the trust.",
+    "F4": "These shares are held for the account of the Trust FBO Peter B. Orthwein, of which the reporting person is the trustee and beneficiary.",
+    "F3": "These shares are held for the account of a trust for the benefit of the reporting person's half-brother. The reporting person is one of the trustees of the trust.",
+    "F2": "These shares are held for the account of the reporting person's spouse.",
+    "F7": "These shares are held for the account of the PBO-BMO Descendants Trust, of which the reporting person is the sole trustee and of which the reporting person's three youngest children are the beneficiaries. The reporting person disclaims beneficial ownership of the shares except to the extent of the pecuniary interest of the reporting person, his spouse and his three youngest children in the shares."
+   },
+   "rows": [
+    {"date": "2024-12-11", "order": 0, "code": 7, "shares": 300, "side": 1, "after": 1060647, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 1, "code": 11, "shares": 70120, "side": 0, "after": 70120, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 2, "code": 11, "shares": 30000, "side": 0, "after": 30000, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 3, "code": 11, "shares": 94783, "side": 0, "after": 94783, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 4, "code": 11, "shares": 124000, "side": 0, "after": 124000, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 5, "code": 11, "shares": 30000, "side": 0, "after": 30000, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 6, "code": 11, "shares": 299700, "side": 0, "after": 299700, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2024-12-11", "order": 7, "code": 11, "shares": 133400, "side": 0, "after": 133400, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F8", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "OneSpaWorld", "shares": 930244, "lowestShares": 930244, "filings": [
+  {"accession": "0001193125-26-274182", "filed": "2026-06-17", "owner": "1259062", "balances": [332145, 100000],
+   "owners": [["1259062", "HEYER ANDREW R"]],
+   "notes": {
+    "F2": "The reported securities are directly held as follows: (i) 199,269 Common Shares are held by Heyer Investment Management, LLC; (ii) 31,219 Common Shares are held by Harris Reid Heyer Trust; (iii) 37,219 Common Shares are held by James Heyer Trust; (iv) 17,219 Common Shares are held by Peter Justin Heyer Trust; and (v) 47,219 Common Shares are held by William Heyer Trust. The Reporting Person is (i) a trustee of each of Harris Reid Heyer Trust, James Heyer Trust, Peter Justin Heyer Trust, and William Heyer Trust and (ii) the managing member of Heyer Investment Management, LLC, and, accordingly, may be deemed to beneficially own the securities held by the foregoing, but disclaims such beneficial ownership, except to the extent of his pecuniary interest therein. This Statement shall not be deemed an admission that the Reporting Person is the beneficial owner of the securities for purposes of Section 16 or for any other purpose.",
+    "F3": "The reported securities are directly held and independently managed by Mindy Heyer, the Reporting Person's spouse. Accordingly, the Reporting Person may be deemed to beneficially own the reported securities but disclaims such beneficial ownership. This Statement shall not be deemed an admission that the Reporting Person is the beneficial owner of the securities for purposes of Section 16 or for any other purpose."
+   },
+   "rows": [
+    {"date": "2026-06-15", "order": 0, "code": 1, "shares": 20000, "side": 1, "after": 489817, "nature": 0, "vehicle": null, "title": "Common Shares", "notes": "", "balanceNotes": ""},
+    {"date": "2026-06-15", "order": 1, "code": 11, "shares": 332145, "side": 0, "after": 332145, "nature": 1, "vehicle": "See Footnote", "title": "Common Shares", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-06-15", "order": 2, "code": 11, "shares": 100000, "side": 0, "after": 100000, "nature": 1, "vehicle": "See Footnote", "title": "Common Shares", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-316310", "filed": "2026-07-24", "owner": "1259062", "balances": [332145, 100000],
+   "owners": [["1259062", "HEYER ANDREW R"]],
+   "notes": {
+    "F3": "The reported securities are directly held and independently managed by Mindy Heyer, the Reporting Person's spouse. Accordingly, the Reporting Person may be deemed to beneficially own the reported securities but disclaims such beneficial ownership. This Statement shall not be deemed an admission that the Reporting Person is the beneficial owner of the securities for purposes of Section 16 or for any other purpose.",
+    "F2": "The reported securities are directly held as follows: (i) 199,269 Common Shares are held by Heyer Investment Management, LLC; (ii) 31,219 Common Shares are held by Harris Reid Heyer Trust; (iii) 37,219 Common Shares are held by James Heyer Trust; (iv) 17,219 Common Shares are held by Peter Justin Heyer Trust; and (v) 47,219 Common Shares are held by William Heyer Trust. The Reporting Person is (i) a trustee of each of Harris Reid Heyer Trust, James Heyer Trust, Peter Justin Heyer Trust, and William Heyer Trust and (ii) the managing member of Heyer Investment Management, LLC, and, accordingly, may be deemed to beneficially own the securities held by the foregoing, but disclaims such beneficial ownership, except to the extent of his pecuniary interest therein. This Statement shall not be deemed an admission that the Reporting Person is the beneficial owner of the securities for purposes of Section 16 or for any other purpose.",
+    "F1": "The reported transaction reflects a grant of the Issuer's restricted stock units (\"RSUs\"). Each RSU represents a contingent right to receive one common share, par value $0.0001 per share, of the Issuer (the \"Common Shares\"). The RSUs vest one year from the grant date. Vested Common Shares will be delivered to the Reporting Person on the earlier of the 60th day from separation from service and immediately prior to a change in control."
+   },
+   "rows": [
+    {"date": "2026-07-22", "order": 0, "code": 2, "shares": 8282, "side": 0, "after": 498099, "nature": 0, "vehicle": null, "title": "Common Shares", "notes": "", "balanceNotes": ""},
+    {"date": "2026-07-22", "order": 1, "code": 11, "shares": 332145, "side": 0, "after": 332145, "nature": 1, "vehicle": "See Footnote", "title": "Common Shares", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-07-22", "order": 2, "code": 11, "shares": 100000, "side": 0, "after": 100000, "nature": 1, "vehicle": "See Footnote", "title": "Common Shares", "notes": "F3", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Sonida Senior Living", "shares": 9264653, "lowestShares": 9264653, "filings": [
+  {"accession": "0000895345-24-000476", "filed": "2024-10-25", "owner": "1596522", "balances": [1565481, 709744, 648942, 5266159, 1032216],
+   "owners": [["1892127", "Conversant Dallas Parkway (A) LP"], ["2032036", "Conversant Dallas Parkway (F) LP"], ["1892128", "Conversant Dallas Parkway (B) LP"], ["1596522", "Simanovsky Michael"], ["2034835", "Conversant Private GP LLC"], ["1850910", "Conversant GP Holdings LLC"], ["1850901", "Conversant Capital LLC"], ["2034747", "Conversant PIF Aggregator A, LP"], ["2016872", "Conversant Dallas Parkway (D) LP"]],
+   "notes": {
+    "F6": "Shares are held by Investor F.",
+    "F8": "Shares are held by Investor D.",
+    "F5": "Conversant GP is the general partner of each of Investor A, Investor B, Investor D and Investor F. Conversant Capital is the investment manager to each of Investor A, Investor B, Investor D and Investor F. Mr. Simanovsky is the managing member of Conversant Capital and Conversant GP. By virtue of these relationships, each of Mr. Simanovsky, Conversant Capital and Conversant GP may be deemed a beneficial owner of the securities held by each of Investor A, Investor B, Investor D and Investor F. Mr. Simanovsky, Conversant Capital, and Conversant GP each disclaims beneficial ownership of the securities held by Investor A, Investor B, Investor D and Investor F except to the extent of his or its pecuniary interest therein.",
+    "F4": "Shares are held by Investor B.",
+    "F3": "Conversant Private GP is the general partner of Aggregator A and Conversant Capital is the investment manager to Aggregator A. Mr. Simanovsky is the managing member of Conversant Capital and Conversant Private GP. By virtue of these relationships, each of Mr. Simanovsky, Conversant Capital and Conversant Private GP may be deemed a beneficial owner of the securities held by Aggregator A. Mr. Simanovsky, Conversant Capital, and Conversant Private GP each disclaims beneficial ownership of the securities held by Aggregator A except to the extent of his or its pecuniary interest therein.",
+    "F2": "Shares are held by Aggregator A.",
+    "F1": "This Form 4 is being filed jointly by Michael Simanovsky, a United States citizen; Conversant Capital LLC, a Delaware limited liability company (\"Conversant Capital\"); Conversant GP Holdings LLC, a Delaware limited liability company (\"Conversant GP\"); Conversant Private GP LLC, a Delaware limited liability company (\"Conversant Private GP\"); Conversant Dallas Parkway (A) LP, a Delaware limited partnership (\"Investor A\"); Conversant Dallas Parkway (B) LP, a Delaware limited partnership (\"Investor B\"); Conversant Dallas Parkway (D) LP, a Delaware limited partnership (\"Investor D\"); Conversant PIF Aggregator A LP, a Delaware limited partnership (\"Aggregator A\") and Conversant Dallas Parkway (F) LP, a Delaware limited partnership (\"Investor F\") (collectively the filing persons are the \"Reporting Persons\").",
+    "F7": "Shares are held by Investor A."
+   },
+   "rows": [
+    {"date": "2024-10-23", "order": 0, "code": 0, "shares": 127218, "side": 0, "after": 1565481, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-23", "order": 1, "code": 11, "shares": 709744, "side": 0, "after": 709744, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F4,F5", "balanceNotes": ""},
+    {"date": "2024-10-23", "order": 2, "code": 11, "shares": 648942, "side": 0, "after": 648942, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F6", "balanceNotes": ""},
+    {"date": "2024-10-23", "order": 3, "code": 11, "shares": 5266159, "side": 0, "after": 5266159, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F7", "balanceNotes": ""},
+    {"date": "2024-10-23", "order": 4, "code": 11, "shares": 1032216, "side": 0, "after": 1032216, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F8", "balanceNotes": ""}
+   ]},
+  {"accession": "0000895345-25-000009", "filed": "2025-01-13", "owner": "1596522", "balances": [1607592, 709744, 648942, 5266159, 1032216],
+   "owners": [["1892128", "Conversant Dallas Parkway (B) LP"], ["2032036", "Conversant Dallas Parkway (F) LP"], ["2016872", "Conversant Dallas Parkway (D) LP"], ["1850910", "Conversant GP Holdings LLC"], ["1892127", "Conversant Dallas Parkway (A) LP"], ["1850901", "Conversant Capital LLC"], ["2034747", "Conversant PIF Aggregator A, LP"], ["2034835", "Conversant Private GP LLC"], ["1596522", "Simanovsky Michael"]],
+   "notes": {
+    "F7": "Shares are held by Investor A.",
+    "F8": "Shares are held by Investor D.",
+    "F6": "Shares are held by Investor F.",
+    "F5": "Conversant GP is the general partner of each of Investor A, Investor B, Investor D and Investor F. Conversant Capital is the investment manager to each of Investor A, Investor B, Investor D and Investor F. Mr. Simanovsky is the managing member of Conversant Capital and Conversant GP. By virtue of these relationships, each of Mr. Simanovsky, Conversant Capital and Conversant GP may be deemed a beneficial owner of the securities held by each of Investor A, Investor B, Investor D and Investor F. Mr. Simanovsky, Conversant Capital, and Conversant GP each disclaims beneficial ownership of the securities held by Investor A, Investor B, Investor D and Investor F except to the extent of his or its pecuniary interest therein.",
+    "F1": "This Form 4 is being filed jointly by Michael Simanovsky, a United States citizen; Conversant Capital LLC, a Delaware limited liability company (\"Conversant Capital\"); Conversant GP Holdings LLC, a Delaware limited liability company (\"Conversant GP\"); Conversant Private GP LLC, a Delaware limited liability company (\"Conversant Private GP\"); Conversant Dallas Parkway (A) LP, a Delaware limited partnership (\"Investor A\"); Conversant Dallas Parkway (B) LP, a Delaware limited partnership (\"Investor B\"); Conversant Dallas Parkway (D) LP, a Delaware limited partnership (\"Investor D\"); Conversant PIF Aggregator A LP, a Delaware limited partnership (\"Aggregator A\") and Conversant Dallas Parkway (F) LP, a Delaware limited partnership (\"Investor F\") (collectively the filing persons are the \"Reporting Persons\").",
+    "F2": "Shares are held by Aggregator A.",
+    "F3": "Conversant Private GP is the general partner of Aggregator A and Conversant Capital is the investment manager to Aggregator A. Mr. Simanovsky is the managing member of Conversant Capital and Conversant Private GP. By virtue of these relationships, each of Mr. Simanovsky, Conversant Capital and Conversant Private GP may be deemed a beneficial owner of the securities held by Aggregator A. Mr. Simanovsky, Conversant Capital, and Conversant Private GP each disclaims beneficial ownership of the securities held by Aggregator A except to the extent of his or its pecuniary interest therein.",
+    "F4": "Shares are held by Investor B."
+   },
+   "rows": [
+    {"date": "2025-01-08", "order": 0, "code": 0, "shares": 15000, "side": 0, "after": 1580481, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F2,F3", "balanceNotes": ""},
+    {"date": "2025-01-10", "order": 1, "code": 0, "shares": 27111, "side": 0, "after": 1607592, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F2,F3", "balanceNotes": ""},
+    {"date": "2025-01-08", "order": 2, "code": 11, "shares": 709744, "side": 0, "after": 709744, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F4,F5", "balanceNotes": ""},
+    {"date": "2025-01-08", "order": 3, "code": 11, "shares": 648942, "side": 0, "after": 648942, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F6", "balanceNotes": ""},
+    {"date": "2025-01-08", "order": 4, "code": 11, "shares": 5266159, "side": 0, "after": 5266159, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F7", "balanceNotes": ""},
+    {"date": "2025-01-08", "order": 5, "code": 11, "shares": 1032216, "side": 0, "after": 1032216, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5,F8", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "GeneDx", "shares": 3380073, "lowestShares": 3380073, "filings": [
+  {"accession": "0000919574-25-005084", "filed": "2025-08-22", "owner": "1534261", "balances": [3007164, 19247, 333144],
+   "owners": [["1534264", "Casdin Eli"], ["1534265", "Casdin Partners Master Fund, L.P."], ["1534261", "Casdin Capital, LLC"], ["1534260", "Casdin Partners GP, LLC"]],
+   "notes": {
+    "F1": "The securities are owned directly by the Casdin Partners Master Fund, L.P. (the \"Master Fund\") and may be deemed to be indirectly beneficially owned by (i) Casdin Capital, LLC, the investment adviser to the Master Fund (\"Casdin\"), (ii) Casdin Partners GP, LLC, the general partner of the Master Fund (the \"GP\"), and (iii) Eli Casdin, the managing member of Casdin and the GP.",
+    "F4": "The securities are owned directly by CMLS Holdings LLC (\"CMLS Holdings\"). The Board of Managers of CMLS Holdings includes Eli Casdin, who, as a member of the Board of Managers of CMLS Holdings, shares voting and investment discretion with respect to the common stock held by CMLS Holdings.",
+    "F3": "The securities are owned directly by the GP and may be deemed to be indirectly beneficially owned by Eli Casdin, the managing member of the GP.",
+    "F2": "The securities are owned directly by Eli Casdin."
+   },
+   "rows": [
+    {"date": "2025-08-22", "order": 0, "code": 1, "shares": 500000, "side": 1, "after": 3007164, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 1, "code": 11, "shares": 20518, "side": 0, "after": 20518, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 2, "code": 11, "shares": 19247, "side": 0, "after": 19247, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 3, "code": 11, "shares": 333144, "side": 0, "after": 333144, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F4", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Fiserv", "shares": 3202372, "lowestShares": 3185199, "filings": [
+  {"accession": "0000798354-24-000192", "filed": "2024-10-30", "owner": "1346629", "balances": [4809, 826, 1253],
+   "owners": [["1346629", "Bisignano Frank"]],
+   "notes": {
+    "F2": "Held by the Frank J. Bisignano 2022 Grantor Retained Annuity Trust.",
+    "F1": "These shares are held in an account, of which the reporting person acts as custodian, for the benefit of a minor.",
+    "F3": "These shares are held by trusts, of which the reporting person serves as trustee, for the benefit of the reporting person's children."
+   },
+   "rows": [
+    {"date": "2024-10-29", "order": 0, "code": 7, "shares": 744, "side": 1, "after": 2964340, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 1, "code": 11, "shares": 13640, "side": 0, "after": 13640, "nature": 1, "vehicle": "By Spouse", "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 2, "code": 11, "shares": 4809, "side": 0, "after": 4809, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 3, "code": 11, "shares": 826, "side": 0, "after": 826, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 4, "code": 11, "shares": 1253, "side": 0, "after": 1253, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 5, "code": 11, "shares": 17173, "side": 0, "after": 17173, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2024-10-29", "order": 6, "code": 11, "shares": 81550, "side": 0, "after": 81550, "nature": 1, "vehicle": "By Trust", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0000798354-25-000066", "filed": "2025-02-25", "owner": "1346629", "balances": [1419],
+   "owners": [["1346629", "Bisignano Frank"]],
+   "notes": {
+    "F2": "These shares are held in an account, of which the reporting person acts as custodian, for the benefit of a minor.",
+    "F3": "These shares are held by trusts, of which the reporting person serves as trustee, for the benefit of the reporting person's children."
+   },
+   "rows": [
+    {"date": "2025-02-21", "order": 0, "code": 5, "shares": 10377, "side": 1, "after": 3111330, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-22", "order": 1, "code": 5, "shares": 13544, "side": 1, "after": 3097786, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-23", "order": 2, "code": 5, "shares": 15916, "side": 1, "after": 3081870, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-24", "order": 3, "code": 7, "shares": 498, "side": 1, "after": 3081372, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-24", "order": 4, "code": 7, "shares": 498, "side": 1, "after": 13142, "nature": 1, "vehicle": "By Spouse", "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-24", "order": 5, "code": 7, "shares": 166, "side": 0, "after": 4975, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-02-24", "order": 6, "code": 7, "shares": 166, "side": 0, "after": 992, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-02-24", "order": 7, "code": 7, "shares": 166, "side": 0, "after": 1419, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-02-21", "order": 8, "code": 11, "shares": 89266, "side": 0, "after": 89266, "nature": 1, "vehicle": "By Trust", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Dime Community", "shares": 2063984, "lowestShares": 2063984, "filings": [
+  {"accession": "0000899140-24-001060", "filed": "2024-10-03", "owner": "1085393", "balances": [1015221, 494874, 7905, 156654, 46962],
+   "owners": [["927943", "LINDENBAUM MATTHEW A"], ["1085393", "BASSWOOD CAPITAL MANAGEMENT, L.L.C."], ["927942", "LINDENBAUM BENNETT D"]],
+   "notes": {
+    "F3": "Notes are included on Exhibit 99.1 hereto.",
+    "F8": "Notes are included on Exhibit 99.1 hereto.",
+    "F7": "Notes are included on Exhibit 99.1 hereto.",
+    "F6": "Notes are included on Exhibit 99.1 hereto.",
+    "F1": "Notes are included on Exhibit 99.1 hereto.",
+    "F9": "Notes are included on Exhibit 99.1 hereto.",
+    "F4": "Notes are included on Exhibit 99.1 hereto.",
+    "F5": "Notes are included on Exhibit 99.1 hereto."
+   },
+   "rows": [
+    {"date": "2024-10-01", "order": 0, "code": 2, "shares": 620, "side": 0, "after": 175086, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.01 per share (\"Common Stock\")", "notes": "F1,F3", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 1, "code": 11, "shares": 1015221, "side": 0, "after": 1015221, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F4", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 2, "code": 11, "shares": 494874, "side": 0, "after": 494874, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 3, "code": 11, "shares": 7905, "side": 0, "after": 7905, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F6", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 4, "code": 11, "shares": 156654, "side": 0, "after": 156654, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F7", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 5, "code": 11, "shares": 46962, "side": 0, "after": 46962, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F8", "balanceNotes": ""},
+    {"date": "2024-10-01", "order": 6, "code": 11, "shares": 138282, "side": 0, "after": 138282, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F1,F9", "balanceNotes": ""}
+   ]},
+  {"accession": "0000899140-24-001279", "filed": "2024-11-14", "owner": "1085393", "balances": [1044221, 494874, 7905, 156654, 46962],
+   "owners": [["927943", "LINDENBAUM MATTHEW A"], ["927942", "LINDENBAUM BENNETT D"], ["1085393", "BASSWOOD CAPITAL MANAGEMENT, L.L.C."]],
+   "notes": {
+    "F4": "Notes are included on Exhibit 99.1 hereto.",
+    "F8": "Notes are included on Exhibit 99.1 hereto.",
+    "F1": "Notes are included on Exhibit 99.1 hereto.",
+    "F2": "Notes are included on Exhibit 99.1 hereto.",
+    "F3": "Notes are included on Exhibit 99.1 hereto.",
+    "F6": "Notes are included on Exhibit 99.1 hereto.",
+    "F5": "Notes are included on Exhibit 99.1 hereto.",
+    "F7": "Notes are included on Exhibit 99.1 hereto."
+   },
+   "rows": [
+    {"date": "2024-11-12", "order": 0, "code": 0, "shares": 29000, "side": 0, "after": 1044221, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock, par value $0.01 per share (\"Common Stock\")", "notes": "F1,F2", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 1, "code": 11, "shares": 494874, "side": 0, "after": 494874, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F3", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 2, "code": 11, "shares": 7905, "side": 0, "after": 7905, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F4", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 3, "code": 11, "shares": 156654, "side": 0, "after": 156654, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F5", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 4, "code": 11, "shares": 46962, "side": 0, "after": 46962, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F1,F6", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 5, "code": 11, "shares": 138282, "side": 0, "after": 138282, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F1,F7", "balanceNotes": ""},
+    {"date": "2024-11-12", "order": 6, "code": 11, "shares": 175086, "side": 0, "after": 175086, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F1,F8", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Benitec", "shares": 8870489, "lowestShares": 8870489, "filings": [
+  {"accession": "0000899140-24-001299", "filed": "2024-11-21", "owner": "1569064", "balances": [7920175, 950314],
+   "owners": [["1939329", "Averill Master Fund, Ltd."], ["2021243", "Averill Madison Master Fund, Ltd."], ["1569064", "SUVRETTA CAPITAL MANAGEMENT, LLC"], ["1869640", "Cowen Aaron"]],
+   "notes": {
+    "F2": "Notes are included on Exhibit 99.1.",
+    "F1": "Notes are included on Exhibit 99.1.",
+    "F4": "Notes are included on Exhibit 99.1.",
+    "F5": "Notes are included on Exhibit 99.1.",
+    "F3": "Notes are included on Exhibit 99.1."
+   },
+   "rows": [
+    {"date": "2024-11-19", "order": 0, "code": 0, "shares": 12430, "side": 0, "after": 7895815, "nature": 1, "vehicle": "See footnotes", "title": "Common stock, par value $0.0001 per share", "notes": "F1,F2", "balanceNotes": ""},
+    {"date": "2024-11-19", "order": 1, "code": 0, "shares": 1570, "side": 0, "after": 947238, "nature": 1, "vehicle": "See footnotes", "title": "Common stock, par value $0.0001 per share", "notes": "F1,F3", "balanceNotes": ""},
+    {"date": "2024-11-20", "order": 2, "code": 0, "shares": 24360, "side": 0, "after": 7920175, "nature": 1, "vehicle": "See footnotes", "title": "Common stock, par value $0.0001 per share", "notes": "F1,F4", "balanceNotes": ""},
+    {"date": "2024-11-20", "order": 3, "code": 0, "shares": 3076, "side": 0, "after": 950314, "nature": 1, "vehicle": "See footnotes", "title": "Common stock, par value $0.0001 per share", "notes": "F1,F5", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Upstart", "shares": 10740431, "lowestShares": 10740431, "filings": [
+  {"accession": "0001647639-25-000059", "filed": "2025-06-13", "owner": "1832805", "balances": [546501, 546501, 126057, 126057],
+   "owners": [["1832805", "Girouard Dave"]],
+   "notes": {
+    "F8": "These shares are held by Tristen Baird Willard, as trustee of the TMG 2020 NONEXEMPT GIFT TRUST, dated October 19, 2020.",
+    "F7": "These shares are held by the JRG NONEXEMPT GIFT TRUST.",
+    "F6": "These shares are held by Tristen Baird Willard, as trustee of the TMG 2020 EXEMPT GIFT TRUST, dated October 19, 2020.",
+    "F4": "These shares are held by David J Girouard, as trustee of the DTG GRAT LLC, dated May 23,2023.",
+    "F3": "These shares are held by 2008 D&T Girouard Revocable Trust, for which the Reporting Person serves as Trustee.",
+    "F5": "These shares are held by Tristen Baird Willard, as trustee of the JRG 2020 EXEMPT GIFT TRUST, dated October 19, 2020."
+   },
+   "rows": [
+    {"date": "2025-06-11", "order": 0, "code": 3, "shares": 41667, "side": 0, "after": 94281, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 1, "code": 1, "shares": 41667, "side": 1, "after": 52614, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 2, "code": 11, "shares": 8342701, "side": 0, "after": 8342701, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 3, "code": 11, "shares": 1000000, "side": 0, "after": 1000000, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 4, "code": 11, "shares": 546501, "side": 0, "after": 546501, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 5, "code": 11, "shares": 546501, "side": 0, "after": 546501, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 6, "code": 11, "shares": 126057, "side": 0, "after": 126057, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2025-06-11", "order": 7, "code": 11, "shares": 126057, "side": 0, "after": 126057, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": ""}
+   ]},
+  {"accession": "0001647639-25-000068", "filed": "2025-06-24", "owner": "1832805", "balances": [546501, 546501, 126057, 126057],
+   "owners": [["1832805", "Girouard Dave"]],
+   "notes": {
+    "F6": "These shares are held by Tristen Baird Willard, as trustee of the JRG 2020 EXEMPT GIFT TRUST, dated October 19, 2020.",
+    "F8": "These shares are held by Tristen Baird Willard, as trustee of the JRG 2020 NONEXEMPT GIFT TRUST, dated October 19, 2020.",
+    "F5": "These shares are held by Tristen Baird Willard, as trustee of the TMG 2020 EXEMPT GIFT TRUST, dated October 19, 2020.",
+    "F4": "These shares are held by David J Girouard, as trustee of the DTG GRAT LLC, dated May 23, 2023.",
+    "F3": "These shares are held by 2008 D&T Girouard Revocable Trust, for which the Reporting Person serves as Trustee.",
+    "F7": "These shares are held by the JRG NONEXEMPT GIFT TRUST."
+   },
+   "rows": [
+    {"date": "2025-06-20", "order": 0, "code": 3, "shares": 41667, "side": 0, "after": 94281, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 1, "code": 1, "shares": 41667, "side": 1, "after": 52614, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 2, "code": 11, "shares": 8342701, "side": 0, "after": 8342701, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 3, "code": 11, "shares": 1000000, "side": 0, "after": 1000000, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 4, "code": 11, "shares": 546501, "side": 0, "after": 546501, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 5, "code": 11, "shares": 546501, "side": 0, "after": 546501, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 6, "code": 11, "shares": 126057, "side": 0, "after": 126057, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2025-06-20", "order": 7, "code": 11, "shares": 126057, "side": 0, "after": 126057, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "KKR", "shares": 82662012, "lowestShares": 82662012, "filings": [
+  {"accession": "0001140361-25-008861", "filed": "2025-03-14", "owner": "1081714", "balances": [0, 5810000, 1549369, 130925, 15227],
+   "owners": [["1081714", "KRAVIS HENRY R"]],
+   "notes": {
+    "F4": "These securities are held by a limited partnership (the \"Partnership\"), an entity controlled by the Reporting Person. As previously reported on a Form 4 filed on May 18, 2018, these shares of common stock are being held by the Partnership solely for purposes of future charitable donations.",
+    "F3": "These shares were held by the trust referred to above in footnote (2).",
+    "F7": "These shares of common stock are held by the Reporting Person's spouse.",
+    "F6": "These shares of common stock are held by a limited liability company of which the Reporting Person is the managing member.",
+    "F5": "These securities are held by a limited partnership, whose general partner is a limited liability company, over which the Reporting Person has investment discretion.",
+    "F2": "Reflects certain transfers made between a grantor retained annuity trust (see footnote 3) and the Reporting Person. Such transfers were exempt from reporting pursuant to Rule 16a-13 of the Securities Exchange Act of 1934, as amended."
+   },
+   "rows": [
+    {"date": "2025-03-13", "order": 0, "code": 7, "shares": 208676, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": "F2"},
+    {"date": "2025-03-13", "order": 1, "code": 11, "shares": 75156491, "side": 0, "after": 75156491, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2025-03-13", "order": 2, "code": 11, "shares": 5810000, "side": 0, "after": 5810000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-03-13", "order": 3, "code": 11, "shares": 1549369, "side": 0, "after": 1549369, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-03-13", "order": 4, "code": 11, "shares": 130925, "side": 0, "after": 130925, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-03-13", "order": 5, "code": 11, "shares": 15227, "side": 0, "after": 15227, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""}
+   ]},
+  {"accession": "0001140361-25-019559", "filed": "2025-05-16", "owner": "1081714", "balances": [1549369, 1000000, 5810000, 130925, 15227],
+   "owners": [["1081714", "KRAVIS HENRY R"]],
+   "notes": {
+    "F2": "These shares are held by the limited partnership referred to above in footnote (1).",
+    "F3": "Reflects a transfer made between a grantor retained annuity trust and the reporting person. Such transfer was exempt from reporting pursuant to Rule 16a-13 of the Securities Exchange Act of 1934, as amended.",
+    "F4": "These shares are held by the trust referred to above in footnote (3).",
+    "F5": "These shares of common stock are held by a limited partnership (the \"Partnership\"), which is an entity controlled by the Reporting Person. As previously reported on a Form 4 filed on May 18, 2018, these shares of common stock are being held by the Partnership solely for purposes of future charitable donations.",
+    "F6": "These shares of common stock are held by a limited liability company of which the Reporting Person is the managing member.",
+    "F7": "These shares of common stock are held by the Reporting Person's spouse."
+   },
+   "rows": [
+    {"date": "2025-05-15", "order": 0, "code": 10, "shares": 250377, "side": 1, "after": 1549369, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-05-15", "order": 1, "code": 11, "shares": 74156491, "side": 0, "after": 74156491, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2025-05-15", "order": 2, "code": 11, "shares": 1000000, "side": 0, "after": 1000000, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": "F3"},
+    {"date": "2025-05-15", "order": 3, "code": 11, "shares": 5810000, "side": 0, "after": 5810000, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-05-15", "order": 4, "code": 11, "shares": 130925, "side": 0, "after": 130925, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-05-15", "order": 5, "code": 11, "shares": 15227, "side": 0, "after": 15227, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Neuronetics", "shares": 18475893, "lowestShares": 18475893, "filings": [
+  {"accession": "0000950170-24-138598", "filed": "2024-12-19", "owner": "1787423", "balances": [24237061],
+   "owners": [["1889283", "Madryn Select Opportunities, LP"], ["2007745", "MADRYN SELECT ADVISORS GP, LLC"], ["2007801", "MADRYN HEALTH ADVISORS GP II, LLC"], ["2007791", "MADRYN HEALTH PARTNERS II (CAYMAN MASTER), LP"], ["1919858", "Madryn Health Partners II, LP"], ["2007977", "MADRYN HEALTH ADVISORS II, LP"], ["2007794", "MADRYN SELECT ADVISORS, LP"], ["1787423", "Madryn Asset Management, LP"]],
+   "notes": {
+    "F2": "Madryn Health Partners II, LP (\"Health Partners\"), Madryn Health Partners II (Cayman Master), LP (\"Cayman Master\") and Madryn Select Opportunities, LP (\"Select Opportunities,\" and, together with Health Partners and Cayman Master, the \"Funds\") directly hold 1,335,157, 20,259,096 and 2,642,808 shares of the Company's common stock (\"Common Shares\"), respectively. Madryn Asset Management, LP (\"Madryn\"), as investment advisor for each of the Funds; Madryn Health Advisors II, LP, as general partner of Health Partners and Cayman Master; Madryn Health Advisors GP II, LLC, as general partner of Madryn Health Advisors II, LP; Madryn Select Advisors, LP as general partner of Select Opportunities; and Madryn Select Advisors GP, LLC, as general partner of Madryn Select Advisors, LP, may be deemed to be beneficial owners of the shares held directly by the Funds.",
+    "F1": "In connection with the acquisition by Neuronetics, Inc. (the \"Company\") of all of the issued and outstanding common shares of Greenbrook TMS Inc. (\"Greenbrook\") on December 10, 2024 by way of a court-approved plan of arrangement under the Business Corporations Act (Ontario), each share of Greenbrook common stock held by the Reporting Persons was exchanged for 0.01021 shares of common stock of the Company.",
+    "F3": "Each of the Reporting Persons disclaims beneficial ownership of the securities reported herein, except to the extent of such Reporting Person's pecuniary interest therein."
+   },
+   "rows": [
+    {"date": "2024-12-10", "order": 0, "code": 11, "shares": 24237061, "side": 0, "after": 24237061, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": "F1"}
+   ]},
+  {"accession": "0001193125-26-138142", "filed": "2026-04-01", "owner": "1787423", "balances": [1430953, 17044940],
+   "owners": [["2007801", "MADRYN HEALTH ADVISORS GP II, LLC"], ["2007977", "MADRYN HEALTH ADVISORS II, LP"], ["1787423", "Madryn Asset Management, LP"], ["2007791", "MADRYN HEALTH PARTNERS II (CAYMAN MASTER), LP"], ["1919858", "Madryn Health Partners II, LP"]],
+   "notes": {
+    "F6": "Represents shares of common stock held by Cayman Master, for which Madryn serves as the investment advisor.",
+    "F5": "Each of the Reporting Persons disclaims beneficial ownership of the securities reported herein, except to the extent of such Reporting Person's pecuniary interest.",
+    "F4": "Madryn Health Advisors II, LP (\"Health Advisors\"), as general partner of Health Partners and Cayman Master; and Madryn Health Advisors GP II, LLC, as general partner of Health Advisors, may be deemed to be beneficial owners of the shares held directly by Health Partners and Cayman Master, respectively.",
+    "F2": "Represents shares of common stock held as of the date of filing of this Form 4.",
+    "F3": "Represents shares of common stock held by Health Partners, for which Madryn Asset Management, LP (\"Madryn\") serves as the investment advisor.",
+    "F1": "The reported transactions involved a transfer of shares for no consideration between Madryn Health Partners II, LP (\"Health Partners\") and Madryn Health Partners II (Cayman Master), LP (\"Cayman Master\") for fund administration purposes."
+   },
+   "rows": [
+    {"date": "2025-07-10", "order": 0, "code": 7, "shares": 337312, "side": 0, "after": 1430953, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F3,F4,F5", "balanceNotes": "F2"},
+    {"date": "2025-07-10", "order": 1, "code": 7, "shares": 337312, "side": 1, "after": 17044940, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F4,F5,F6", "balanceNotes": "F2"}
+   ]}
+ ]},
+ {"company": "Blackstone", "shares": 947283, "lowestShares": 947283, "filings": [
+  {"accession": "0001193125-26-012990", "filed": "2026-01-14", "owner": "1487995", "balances": [51500],
+   "owners": [["1487995", "Sawhney Vikrant"]],
+   "notes": {
+    "F2": "Reflects shares held in a grantor retained annuity trust, for which the Reporting Person serves as an investment trustee."
+   },
+   "rows": [
+    {"date": "2026-01-12", "order": 0, "code": 2, "shares": 29458, "side": 0, "after": 766706, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-01-12", "order": 1, "code": 11, "shares": 51500, "side": 0, "after": 51500, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-142374", "filed": "2026-04-03", "owner": "1487995", "balances": [17600],
+   "owners": [["1487995", "Sawhney Vikrant"]],
+   "notes": {
+    "F2": "Reflects certain transfers made between a grantor retained annuity trust (\"GRAT\") and the Reporting Person. Such transfers were exempt from reporting pursuant to Rule 16a-13 under the Securities Exchange Act of 1934, as amended.",
+    "F3": "Such Blackstone shares are held in a GRAT, for which the Reporting Person serves as investment trustee."
+   },
+   "rows": [
+    {"date": "2026-04-01", "order": 0, "code": 2, "shares": 129077, "side": 0, "after": 929683, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-04-01", "order": 1, "code": 11, "shares": 17600, "side": 0, "after": 17600, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": "F2"}
+   ]}
+ ]},
+ {"company": "Ingersoll Rand", "shares": 421504, "lowestShares": 421504, "filings": [
+  {"accession": "0001140361-25-004110", "filed": "2025-02-12", "owner": "1705738", "balances": [147802, 75000, 22500],
+   "owners": [["1705738", "Reynal Vicente"]],
+   "notes": {
+    "F5": "Held in a trust for the benefit of the Reporting Person's spouse and descendants.",
+    "F4": "Held in a trust for the benefit of the Reporting Person's descendants.",
+    "F3": "Held in a trust for the benefit of the Reporting Person and his spouse."
+   },
+   "rows": [
+    {"date": "2025-02-10", "order": 0, "code": 2, "shares": 131850, "side": 0, "after": 232217, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-10", "order": 1, "code": 5, "shares": 56015, "side": 1, "after": 176202, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-02-10", "order": 2, "code": 11, "shares": 147802, "side": 0, "after": 147802, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-02-10", "order": 3, "code": 11, "shares": 75000, "side": 0, "after": 75000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-02-10", "order": 4, "code": 11, "shares": 22500, "side": 0, "after": 22500, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "New Mountain Finance", "shares": 11154880, "lowestShares": 11154880, "filings": [
+  {"accession": "0001104659-25-091289", "filed": "2025-09-18", "owner": "1018327", "balances": [11191, 11175, 11175, 11175, 3457379, 855000],
+   "owners": [["1018327", "KLINSKY STEVEN B"]],
+   "notes": {
+    "F9": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 2\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 2 except to the extent of his pecuniary interest therein.",
+    "F10": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 3\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 3 except to the extent of his pecuniary interest therein.",
+    "F1": "Includes shares previously acquired under the New Mountain Finance Corporation dividend reinvestment plan.",
+    "F2": "The Steven B. Klinsky 2008 Long Term Trust directly owns these shares. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F6": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F4": "Includes (i) 16 shares held directly and (ii) 11,175 shares held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F5": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F8": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 1\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 1 except to the extent of his pecuniary interest therein.",
+    "F7": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F3": "The Steven B. Klinsky Non-GST Exempt Trust directly owns these shares. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein."
+   },
+   "rows": [
+    {"date": "2025-09-16", "order": 0, "code": 0, "shares": 21339, "side": 0, "after": 965111, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 1, "code": 0, "shares": 85352, "side": 0, "after": 4370857, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 2, "code": 11, "shares": 109251, "side": 0, "after": 109251, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2025-09-16", "order": 3, "code": 11, "shares": 1020267, "side": 0, "after": 1020267, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 4, "code": 11, "shares": 11191, "side": 0, "after": 11191, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 5, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 6, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 7, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 8, "code": 11, "shares": 3457379, "side": 0, "after": 3457379, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F9", "balanceNotes": ""},
+    {"date": "2025-09-16", "order": 9, "code": 11, "shares": 855000, "side": 0, "after": 855000, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F10", "balanceNotes": ""}
+   ]},
+  {"accession": "0001580642-26-001367", "filed": "2026-03-03", "owner": "1018327", "balances": [11191, 11175, 11175, 11175, 3457379, 855000],
+   "owners": [["1018327", "KLINSKY STEVEN B"]],
+   "notes": {
+    "F7": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F6": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F5": "Shares are held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F4": "Includes (i) 16 shares held directly and (ii) 11,175 shares held indirectly through a trust by an immediate family member of the reporting person. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F3": "The Steven B. Klinsky Non-GST Exempt Trust directly owns these shares. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F2": "The Steven B. Klinsky 2008 Long Term Trust directly owns these shares. The reporting person disclaims beneficial ownership of these shares except to the extent of his pecuniary interest therein.",
+    "F1": "Includes shares previously acquired under the New Mountain Finance Corporation dividend reinvestment plan.",
+    "F8": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 1\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 1 except to the extent of his pecuniary interest therein.",
+    "F10": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 3\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 3 except to the extent of his pecuniary interest therein.",
+    "F9": "The Steven B. Klinsky 2024 Revocable Trust (\"2024 Trust 2\") directly owns these shares. The reporting person disclaims beneficial ownership held by 2024 Trust 2 except to the extent of his pecuniary interest therein."
+   },
+   "rows": [
+    {"date": "2026-02-27", "order": 0, "code": 0, "shares": 46001, "side": 0, "after": 1011112, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-03-02", "order": 1, "code": 0, "shares": 62242, "side": 0, "after": 1073354, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 2, "code": 0, "shares": 92001, "side": 0, "after": 4462858, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2026-03-02", "order": 3, "code": 0, "shares": 124483, "side": 0, "after": 4587341, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 4, "code": 11, "shares": 116823, "side": 0, "after": 116823, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2026-02-27", "order": 5, "code": 11, "shares": 1020267, "side": 0, "after": 1020267, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 6, "code": 11, "shares": 11191, "side": 0, "after": 11191, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 7, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 8, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 9, "code": 11, "shares": 11175, "side": 0, "after": 11175, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 10, "code": 11, "shares": 3457379, "side": 0, "after": 3457379, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F9", "balanceNotes": ""},
+    {"date": "2026-02-27", "order": 11, "code": 11, "shares": 855000, "side": 0, "after": 855000, "nature": 1, "vehicle": "See Note", "title": "Common Stock", "notes": "F10", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "J&J Snack Foods", "shares": 3802493, "lowestShares": 3802493, "filings": [
+  {"accession": "0001437749-24-035624", "filed": "2024-11-18", "owner": "1820375", "balances": [3734909],
+   "owners": [["1820375", "Roshkoff Marjorie Shreiber"]],
+   "notes": {
+    "F2": "Consists of 3,498,511 shares of common stock held in The 2021 Irrevocable Trust for Mr. Gerald B. Shreiber, for which Ms. Roshkoff is trustee, 217,642 shares held in an Intentionally Defective Grantor Trust for Ms. Roshkoff and her siblings, for which Ms. Roshkoff is Trustee, and 18,756 shares held for the benefit of Ms. Roshkoff's children in trust or custodian accounts. The Reporting Person disclaims beneficial ownership of these securities except to the extent of her pecuniary interest therein, and the inclusion of these shares in this report shall not be deemed an admission of beneficial ownership of all of the reported shares for purposes of Section 16, or any other purpose."
+   },
+   "rows": [
+    {"date": "2024-11-15", "order": 0, "code": 1, "shares": 83, "side": 1, "after": 68126, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 1, "code": 1, "shares": 134, "side": 1, "after": 67992, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 2, "code": 1, "shares": 147, "side": 1, "after": 67845, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 3, "code": 1, "shares": 209, "side": 1, "after": 67636, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 4, "code": 1, "shares": 51, "side": 1, "after": 67585, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 5, "code": 1, "shares": 1, "side": 1, "after": 67584, "nature": 0, "vehicle": null, "title": "Common Stock, no par value", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-15", "order": 6, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"},
+    {"date": "2024-11-15", "order": 7, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"},
+    {"date": "2024-11-15", "order": 8, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"},
+    {"date": "2024-11-15", "order": 9, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"},
+    {"date": "2024-11-15", "order": 10, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"},
+    {"date": "2024-11-15", "order": 11, "code": 11, "shares": 3734909, "side": 0, "after": 3734909, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, no par value", "notes": "F2", "balanceNotes": "F2"}
+   ]}
+ ]},
+ {"company": "BILL", "shares": 2550239, "lowestShares": 2550239, "filings": [
+  {"accession": "0001415889-24-028031", "filed": "2024-12-02", "owner": "1795497", "balances": [135000, 135000],
+   "owners": [["1795497", "Lacerte Rene A."]],
+   "notes": {
+    "F5": "The shares are held by Chung Lacerte Trust U/A dated February 15, 2004, Rene A. Lacerte and Joyce A. Chung, Trustees.",
+    "F7": "The shares are held by a trust for which the Reporting Person and his spouse serve as trustees.",
+    "F8": "The shares are held by an additional trust for which the Reporting Person and his spouse serve as trustees.",
+    "F9": "The shares are held by the Makahakama Foundation.",
+    "F10": "The shares are held by Makahakama Trust U/A dated February 15, 2004, Rene A. Lacerte and Joyce A. Chung, Trustees.",
+    "F2": "Includes 141 shares of the Issuer's Common Stock acquired under the Issuer's employee stock purchase plan on September 6, 2024.",
+    "F6": "The shares are held by a family trust with Rene A. Lacerte and Joyce A. Chung, as Trustors, and Rene A. Lacerte, Joyce A. Chung, and Daniel C. Chung, as Trustees."
+   },
+   "rows": [
+    {"date": "2024-11-28", "order": 0, "code": 3, "shares": 20110, "side": 0, "after": 27237, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2024-11-28", "order": 1, "code": 3, "shares": 2367, "side": 0, "after": 29604, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-29", "order": 2, "code": 5, "shares": 11395, "side": 1, "after": 18209, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 3, "code": 11, "shares": 1708749, "side": 0, "after": 1708749, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 4, "code": 11, "shares": 135000, "side": 0, "after": 135000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 5, "code": 11, "shares": 135000, "side": 0, "after": 135000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 6, "code": 11, "shares": 184249, "side": 0, "after": 184249, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 7, "code": 11, "shares": 184249, "side": 0, "after": 184249, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 8, "code": 11, "shares": 205000, "side": 0, "after": 205000, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": ""},
+    {"date": "2024-11-28", "order": 9, "code": 11, "shares": 114783, "side": 0, "after": 114783, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F10", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "FrontView", "shares": 2934024, "lowestShares": 2934024, "filings": [
+  {"accession": "0000950170-24-113596", "filed": "2024-10-08", "owner": "1453072", "balances": [1500000, 1500000, 1500000, 1500000],
+   "owners": [["1456506", "Alyeska Master Fund, L.P."], ["1822286", "ALYESKA INVESTMENT GROUP, LLC"], ["1822287", "ALYESKA FUND GP, LLC"], ["1822281", "ALYESKA INVESTMENTS, LLC"], ["1453072", "Alyeska Investment Group, L.P."], ["1822280", "PAREKH ANAND"]],
+   "notes": {
+    "F2": "(i) Alyeska Fund GP, LLC is the general partner of the Fund and has an indirect profits interest in the Shares directly held by the Fund; (ii) Alyeska Investment Group, LLC is the sole owner of Alyeska Fund GP, LLC, and has an indirect profits interest in the Shares directly held by the Fund; (iii) Alyeska Investments, LLC (together with Alyeska Fund GP, LLC and Alyeska Investment Group, LLC, the \"Upper Tier Entities\") is the managing member of Alyeska Investment Group, LLC and has an indirect profits interest in the Shares directly held by the Fund; and (iv) Anand Parekh is the managing member of Alyeska Investments, LLC and has an indirect profits interest in the Shares directly held by the Fund.",
+    "F3": "The filing of this Form 3 shall not be construed as an admission that Mr. Parekh or any Upper Tier Entity is or was for the purposes of Section 16(a) of the Securities Exchange Act of 1934, as amended (the \"Exchange Act\"), or otherwise the beneficial owner of any Shares. Pursuant to Rule 16a-1(a)(4) of the Exchange Act, each of Mr. Parekh and the Upper Tier Entities disclaims such beneficial ownership, except to the extent of his or its pecuniary interest.",
+    "F1": "Alyeska Investment Group, L.P. (the \"Investment Manager\") is the investment manager of Alyeska Master Fund, L.P. (the \"Fund\"). In that capacity, the Investment Manager directs the voting and disposition of securities held by the Fund. The Fund is the direct owner of 1,500,000 shares of Common Stock, par value $0.01 per share (\"Shares\"), of FrontView REIT, Inc. The Investment Manager receives an asset-based fee relating to the Shares directly held by the Fund and does not hold a pecuniary interest in such Shares."
+   },
+   "rows": [
+    {"date": "2024-10-02", "order": 0, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-02", "order": 1, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-02", "order": 2, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-02", "order": 3, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-02", "order": 4, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-02", "order": 5, "code": 11, "shares": 1500000, "side": 0, "after": 1500000, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950170-24-113600", "filed": "2024-10-08", "owner": "1453072", "balances": [1467012],
+   "owners": [["1822286", "ALYESKA INVESTMENT GROUP, LLC"], ["1822280", "PAREKH ANAND"], ["1453072", "Alyeska Investment Group, L.P."], ["1822281", "ALYESKA INVESTMENTS, LLC"], ["1822287", "ALYESKA FUND GP, LLC"], ["1456506", "Alyeska Master Fund, L.P."]],
+   "notes": {
+    "F3": "The filing of this Form 4 shall not be construed as an admission that Mr. Parekh or any Upper Tier Entity is or was for the purposes of Section 16(a) of the Securities Exchange Act of 1934, as amended (the \"Exchange Act\"), or otherwise the beneficial owner of any Shares. Pursuant to Rule 16a-1(a)(4) of the Exchange Act, each of Mr. Parekh and the Upper Tier Entities disclaims such beneficial ownership, except to the extent of his or its pecuniary interest.",
+    "F2": "(i) Alyeska Fund GP, LLC is the general partner of the Fund and has an indirect profits interest in the Shares directly held by the Fund; (ii) Alyeska Investment Group, LLC is the sole owner of Alyeska Fund GP, LLC, and has an indirect profits interest in the Shares directly held by the Fund; (iii) Alyeska Investments, LLC (together with Alyeska Fund GP, LLC and Alyeska Investment Group, LLC, the \"Upper Tier Entities\") is the managing member of Alyeska Investment Group, LLC and has an indirect profits interest in the Shares directly held by the Fund; and (iv) Anand Parekh is the managing member of Alyeska Investments, LLC and has an indirect profits interest in the Shares directly held by the Fund.",
+    "F1": "Alyeska Investment Group, L.P. (the \"Investment Manager\") is the investment manager of Alyeska Master Fund, L.P. (the \"Fund\"). In that capacity, the Investment Manager directs the voting and disposition of securities held by the Fund. The Fund is the direct owner of 1,467,012 shares of Common Stock, par value $0.01 per share (\"Shares\"), of FrontView REIT, Inc. (the \"Issuer\"). The Investment Manager receives an asset-based fee relating to the Shares directly held by the Fund and does not hold a pecuniary interest in such Shares."
+   },
+   "rows": [
+    {"date": "2024-10-03", "order": 0, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-03", "order": 1, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-03", "order": 2, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-03", "order": 3, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-03", "order": 4, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-03", "order": 5, "code": 0, "shares": 135135, "side": 0, "after": 1635135, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 6, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 7, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 8, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 9, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 10, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-10-08", "order": 11, "code": 1, "shares": 168123, "side": 1, "after": 1467012, "nature": 1, "vehicle": "Footnotes", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Talkspace", "shares": 0, "lowestShares": 0, "filings": [
+  {"accession": "0001193125-26-256173", "filed": "2026-06-03", "owner": "1495110", "balances": [1000756, 11340600],
+   "owners": [["1495110", "Braunstein Douglas L"]],
+   "notes": {
+    "F2": "These securities are jointly held by Mr. Braunstein and Samara Braunstein.",
+    "F3": "Hudson Executive Capital LP (\"Hudson Executive\"), as the investment adviser to certain affiliated investment funds, may be deemed to be the beneficial owner of the securities reported on this Form 4 (the \"Subject Securities\") for purposes of Rule 16a-1(a) under the Securities Exchange Act of 1934 (the \"Exchange Act\"). HEC Management GP LLC (\"Management GP\"), as the general partner of Hudson Executive, may be deemed to be the beneficial owner of the Subject Securities for purposes of Rule 16a-1(a) under the Exchange Act. By virtue of Mr. Braunstein's position as Managing Partner of Hudson Executive and Managing Member of Management GP, Mr. Braunstein may be deemed to be the beneficial owner of the Subject Securities for purposes of Rule 16a-1(a) under the Exchange Act.",
+    "F4": "Mr. Braunstein disclaims any beneficial ownership of any of the Subject Securities, except to the extent of any pecuniary interest therein."
+   },
+   "rows": [
+    {"date": "2026-06-01", "order": 0, "code": 2, "shares": 3363, "side": 0, "after": 2087264, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-06-01", "order": 1, "code": 11, "shares": 1273690, "side": 0, "after": 1273690, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-06-01", "order": 2, "code": 11, "shares": 1000756, "side": 0, "after": 1000756, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-06-01", "order": 3, "code": 11, "shares": 11340600, "side": 0, "after": 11340600, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F3,F4", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-353370", "filed": "2026-08-17", "owner": "1495110", "balances": [0, 0],
+   "owners": [["1495110", "Braunstein Douglas L"]],
+   "notes": {
+    "F4": "Hudson Executive Capital LP (\"Hudson Executive\"), as the investment adviser to certain affiliated investment funds, may be deemed to be the beneficial owner of the securities reported on this Form 4 (the \"Subject Securities\") for purposes of Rule 16a-1(a) under the Securities Exchange Act of 1934 (the \"Exchange Act\"). HEC Management GP LLC (\"Management GP\"), as the general partner of Hudson Executive, may be deemed to be the beneficial owner of the Subject Securities for purposes of Rule 16a-1(a) under the Exchange Act. By virtue of Mr. Braunstein's position as Managing Partner of Hudson Executive and Managing Member of Management GP, Mr. Braunstein may be deemed to be the beneficial owner of the Subject Securities for purposes of Rule 16a-1(a) under the Exchange Act. Mr. Braunstein disclaims any beneficial ownership of any of the Subject Securities, except to the extent of any pecuniary interest therein.",
+    "F3": "These securities are jointly held by Mr. Braunstein and Samara Braunstein."
+   },
+   "rows": [
+    {"date": "2026-08-17", "order": 0, "code": 10, "shares": 2038612, "side": 1, "after": 0, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 1, "code": 10, "shares": 891583, "side": 1, "after": 0, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 2, "code": 10, "shares": 700529, "side": 1, "after": 0, "nature": 1, "vehicle": "By Braunstein 2015 Trust", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 3, "code": 10, "shares": 9795600, "side": 1, "after": 0, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2026-08-17", "order": 4, "code": 10, "shares": 48222, "side": 1, "after": 0, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Immunome", "shares": 300715, "lowestShares": 300715, "filings": [
+  {"accession": "0001808343-25-000004", "filed": "2025-12-23", "owner": "1808343", "balances": [2031181],
+   "owners": [["1808343", "Barchas Isaac"]],
+   "notes": {
+    "F5": "Mr. Barchas is a co-founder and holder of a power of attorney with the ability to exercise voting and investment power over the shares held by ABV II and ABV II-B. Mr. Barchas disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest in such shares, if any. This report shall not be deemed an admission that Mr. Barchas is the beneficial owner of such shares.",
+    "F9": "Since the date of the Reporting Person's last ownership report, he transferred 29,469 shares of the Issuer's common stock to his ex-spouse pursuant to a domestic relations order. The Reporting Person no longer reports as beneficially owned any securities owned by his ex-spouse.",
+    "F8": "Following this transaction, ABV II and ABV II-B own 1,238,282 shares of Issuer common stock and 792,899 shares of Issuer common stock, respectively.",
+    "F4": "Following this transaction, ABV II and ABV II-B own 1,245,133 shares of Issuer common stock and 797,299 shares of Issuer common stock, respectively.",
+    "F2": "The shares were sold as follows: 226,480 shares were sold by Arsenal Bridge Venture II, LLC (\"ABV II\") and 145,469 shares were sold by Arsenal Bridge Venture II-B, LLC (\"ABV II-B\" and collectively with ABV II, the \"ABV Entities\")."
+   },
+   "rows": [
+    {"date": "2025-12-22", "order": 0, "code": 1, "shares": 371949, "side": 1, "after": 2042432, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F5", "balanceNotes": "F4"},
+    {"date": "2025-12-22", "order": 1, "code": 1, "shares": 11251, "side": 1, "after": 2031181, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": "F8"},
+    {"date": "2025-12-22", "order": 2, "code": 11, "shares": 92211, "side": 0, "after": 92211, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F9"}
+   ]},
+  {"accession": "0001808343-26-000005", "filed": "2026-07-02", "owner": "1808343", "balances": [308504, 208504],
+   "owners": [["1808343", "Barchas Isaac"]],
+   "notes": {
+    "F4": "The shares of Issuer common stock held by the Reporting Person prior to the transaction reported herein reflect pro rata distributions in kind for no additional consideration, effected by each of Arsenal Bridge Venture II LLC (\"ABV II\") and ABV II-B to their respective members, including ABHMC, the managing member of ABV II and ABV II-B. The receipt of such shares by the Reporting Person constituted a change in form of ownership and, therefore, was not required to be reported pursuant to Section 16, including Rule 16a-13. Following this transaction, ABHMC owns the remaining 308,504 shares of Issuer common stock.",
+    "F5": "The Reporting Person is a managing member and holder of a power of attorney with the ability to exercise voting and investment power over the shares of Issuer common stock held by ABHMC and is a co-founder and holder of a power of attorney with the ability to exercise voting and investment power over the shares of Issuer common stock held by ABV II-B. The Reporting Person disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest in such shares, if any. This report shall not be deemed an admission that Reporting Person is the beneficial owner of such shares.",
+    "F7": "ABHMC owns the shares of Issuer common stock. The Reporting Person is a managing member and holder of a power of attorney with the ability to exercise voting and investment power over the shares of Issuer common stock held by ABHMC. The Reporting Person disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest in such shares, if any. This report shall not be deemed an admission that Reporting Person is the beneficial owner of such shares.",
+    "F9": "The shares of Issuer common stock held by the Reporting Person prior to the transaction reported herein reflect pro rata distributions in kind for no additional consideration, effected by ABV II to its members of the shares received in such distributions by members, including the Reporting Person. The receipt of such shares by the Reporting Person constituted a change in form of ownership and, therefore, was not required to be reported pursuant to Section 16, including Rule 16a-13.",
+    "F1": "The reported sale of these shares occurred automatically pursuant to Rule 10b5-1 trading plans adopted by ABHMC II LLC (\"ABHMC\") and Arsenal Bridge Venture II-B LLC (\"ABV II-B\"), each on March 31, 2026."
+   },
+   "rows": [
+    {"date": "2026-06-30", "order": 0, "code": 1, "shares": 101050, "side": 1, "after": 308504, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F4,F5", "balanceNotes": ""},
+    {"date": "2026-07-02", "order": 1, "code": 1, "shares": 75665, "side": 1, "after": 232839, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2026-07-02", "order": 2, "code": 1, "shares": 24335, "side": 1, "after": 208504, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2026-06-30", "order": 3, "code": 11, "shares": 103259, "side": 0, "after": 103259, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F9"}
+   ]},
+  {"accession": "0001808343-26-000010", "filed": "2026-08-12", "owner": "1808343", "balances": [0],
+   "owners": [["1808343", "Barchas Isaac"]],
+   "notes": {
+    "F3": "ABHMC owns the shares of Issuer common stock. The Reporting Person is a managing member and holder of a power of attorney with the ability to exercise voting and investment power over the shares of Issuer common stock held by ABHMC. The Reporting Person disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest in such shares, if any. This report shall not be deemed an admission that Reporting Person is the beneficial owner of such shares.",
+    "F1": "The reported sale of these shares occurred automatically pursuant to a Rule 10b5-1 trading plan adopted by AMBHMC II LLC (\"ABHMC\") on March 31, 2026."
+   },
+   "rows": [
+    {"date": "2026-08-10", "order": 0, "code": 1, "shares": 10125, "side": 1, "after": 62291, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2026-08-11", "order": 1, "code": 1, "shares": 62291, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2026-08-12", "order": 2, "code": 1, "shares": 11048, "side": 1, "after": 92211, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Dyne", "shares": 4774058, "lowestShares": 4774058, "filings": [
+  {"accession": "0000950170-24-134961", "filed": "2024-12-10", "owner": "1823682", "balances": [5400545, 62301],
+   "owners": [["1823682", "Kersten Dirk"]],
+   "notes": {
+    "F5": "The shares are held directly by FCF IV. Forbion Management, the director of FCF IV, may be deemed to have voting and dispositive power over the shares held by FCF IV. Investment decisions with respect to the shares held by FCF IV can be made by FCPM III Services B.V., the director of Forbion Management, which may delegate such powers to its investment committee which may delegate such powers to the authorized representatives of Forbion Management. The Partners are partners of FCPM III Services B.V., which acts as the investment advisor to the directors of FCF IV. The Reporting Person is a partner of Forbion Management and a member of the investment committee of Forbion Management. The Reporting Person disclaims beneficial ownership of the shares, except to the extent of his pecuniary interest therein.",
+    "F3": "(Continued from Footnote 2) Forbion Growth II Management B.V. (\"FGO II Management\"), the director of FGO II, may be deemed to have voting and dispositive power over 1,426,370 of the shares of common stock held by ForDyne. Investment decisions with respect to the shares held by ForDyne can be made by FCPM III Services B.V., the director of FGO II Management, which may delegate such powers to its investment committee which may delegate such powers to the authorized representatives of FGO II Management. The Partners are partners of FCPM III Services B.V., which acts as the investment advisor to the directors of ForDyne. The Reporting Person is a partner of FGO II Management and a member of the investment committee of FGO II Management. The Reporting Person disclaims beneficial ownership of the shares, except to the extent of his pecuniary interest therein.",
+    "F2": "The shares are held directly by ForDyne B.V. (\"ForDyne\"). ForDyne is jointly owned by Forbion Capital Fund IV Cooperatief U.A. (\"FCF IV\") and Forbion Growth Opportunities Fund II Cooperatief U.A. (\"FGO II\"). Forbion IV Management B.V. (\"Forbion Management\") may be deemed to have voting and dispositive power over 3,974,175 of the shares of common stock held by ForDyne. Investment decisions with respect to the shares held by ForDyne can be made by FCPM III Services B.V., the director of Forbion Management, which may delegate such powers to its investment committee which may delegate such powers to the authorized representatives of Forbion Management. Messrs. Slootweg, van Osch, Mulder, van Houten, Reithinger and Boorsma (the \"Partners\") are partners of FCPM III Services B.V., which acts as the investment advisor to the directors of ForDyne. The Reporting Person is a partner of Forbion Management and a member of the investment committee of Forbion Management."
+   },
+   "rows": [
+    {"date": "2024-12-06", "order": 0, "code": 1, "shares": 101675, "side": 1, "after": 5434982, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-12-09", "order": 1, "code": 1, "shares": 34437, "side": 1, "after": 5400545, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2,F3", "balanceNotes": ""},
+    {"date": "2024-12-06", "order": 2, "code": 11, "shares": 62301, "side": 0, "after": 62301, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-102469", "filed": "2026-03-11", "owner": "1823682", "balances": [4774058],
+   "owners": [["1823682", "Kersten Dirk"]],
+   "notes": {
+    "F3": "The shares are held directly by ForDyne. ForDyne is jointly owned by Forbion Capital Fund IV Cooperatief U.A. (\"FCF IV\") and Forbion Growth Opportunities Fund II Cooperatief U.A. (\"FGO II\"). Forbion IV Management B.V. (\"Forbion Management\") may be deemed to have voting and dispositive power over 3,347,688 of the shares of common stock held by ForDyne. Investment decisions with respect to the shares held by ForDyne can be made by FCPM III Services B.V., the director of Forbion Management, which may delegate such powers to its investment committee which may delegate such powers to the authorized representatives of Forbion Management. Messrs. Slootweg, van Osch, Mulder, van Houten, Reithinger and Boorsma (the \"Partners\") are partners of FCPM III Services B.V., which acts as the investment advisor to the directors of ForDyne. The Reporting Person is a partner of Forbion Management and a member of the investment committee of Forbion Management.",
+    "F4": "(Continued from Footnote 2) Forbion Growth II Management B.V. (\"FGO II Management\"), the director of FGO II, may be deemed to have voting and dispositive power over 1,426,370 of the shares of common stock held by ForDyne. Investment decisions with respect to the shares held by ForDyne can be made by FCPM III Services B.V., the director of FGO II Management, which may delegate such powers to its investment committee which may delegate such powers to the authorized representatives of FGO II Management. The Partners are partners of FCPM III Services B.V., which acts as the investment advisor to the directors of ForDyne. The Reporting Person is a partner of FGO II Management and a member of the investment committee of FGO II Management. The Reporting Person disclaims beneficial ownership of the shares, except to the extent of his pecuniary interest therein.",
+    "F1": "This transaction was made pursuant to a Rule 10b5-1 trading plan adopted by ForDyne B.V. (\"ForDyne\") on November 11, 2025."
+   },
+   "rows": [
+    {"date": "2026-03-09", "order": 0, "code": 1, "shares": 177690, "side": 1, "after": 5285156, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3,F4", "balanceNotes": ""},
+    {"date": "2026-03-10", "order": 1, "code": 1, "shares": 9482, "side": 1, "after": 5275674, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3,F4", "balanceNotes": ""},
+    {"date": "2026-03-10", "order": 2, "code": 1, "shares": 219758, "side": 1, "after": 5055916, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3,F4", "balanceNotes": ""},
+    {"date": "2026-03-10", "order": 3, "code": 1, "shares": 281858, "side": 1, "after": 4774058, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3,F4", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Northwest Natural", "shares": 147875, "lowestShares": 147875, "filings": [
+  {"accession": "0001733998-24-000141", "filed": "2024-12-23", "owner": "1241405", "balances": [11484],
+   "owners": [["1241405", "ANDERSON DAVID HUGO"]],
+   "notes": {
+    "F3": "Shares have been credited to reporting person's account under Northwest Natural Gas Company's Deferred Compensation Plan for Directors and Executives."
+   },
+   "rows": [
+    {"date": "2024-12-20", "order": 0, "code": 1, "shares": 7500, "side": 1, "after": 144298, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2024-12-20", "order": 1, "code": 11, "shares": 11484, "side": 0, "after": 11484, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0001733998-25-000010", "filed": "2025-01-23", "owner": "1241405", "balances": [10133],
+   "owners": [["1241405", "ANDERSON DAVID HUGO"]],
+   "notes": {
+    "F3": "Shares have been credited to reporting person's account under Northwest Natural Gas Company's Deferred Compensation Plan for Directors and Executives."
+   },
+   "rows": [
+    {"date": "2025-01-21", "order": 0, "code": 1, "shares": 7500, "side": 1, "after": 137742, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-01-21", "order": 1, "code": 11, "shares": 10133, "side": 0, "after": 10133, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "OUTFRONT", "shares": 8955012, "lowestShares": 8955012, "filings": [
+  {"accession": "0000950170-25-113300", "filed": "2025-09-05", "owner": "1823889", "balances": [8913813, 41199],
+   "owners": [["1810760", "PEP VIII International Ltd."], ["1810752", "PEP VIII Advertising Co-Investment L.P."], ["1725159", "Providence Equity Partners VIII-A L.P."], ["1810757", "PEP VIII Intermediate 5 L.P."], ["1810782", "Providence Equity GP VIII L.P."], ["1823889", "PEP VIII GP LLC"], ["1810758", "PEP VIII Intermediate 6 L.P."], ["1810771", "PEP VIII (Scotland) International Ltd."], ["1810789", "Providence Equity GP VIII (Scotland) L.P."], ["1745696", "Providence Equity Partners VIII (Scotland) L.P."]],
+   "notes": {
+    "F1": "See Exhibit 99.1 for text of footnote (1).",
+    "F6": "See Exhibit 99.1 for text of footnote (6).",
+    "F5": "See Exhibit 99.1 for text of footnote (5).",
+    "F2": "See Exhibit 99.1 for text of footnote (2).",
+    "F3": "See Exhibit 99.1 for text of footnote (3).",
+    "F4": "See Exhibit 99.1 for text of footnote (4)."
+   },
+   "rows": [
+    {"date": "2025-09-03", "order": 0, "code": 1, "shares": 8400000, "side": 1, "after": 8913813, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F1,F2,F3,F4,F6", "balanceNotes": ""},
+    {"date": "2025-09-03", "order": 1, "code": 11, "shares": 41199, "side": 0, "after": 41199, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F5,F6", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950170-25-113301", "filed": "2025-09-05", "owner": "1823889", "balances": [8913813, 41199],
+   "owners": [["1823926", "PEP VIII SPV, L.P."], ["1823927", "PEP VIII-A SPV, L.P."], ["1823929", "PEP VIII-A AIV SPV, L.P."], ["1823928", "PEP VIII (Scotland) SPV, L.P."], ["1823889", "PEP VIII GP LLC"], ["1823832", "PEP VIII Co-Invest SPV, L.P."]],
+   "notes": {
+    "F1": "See Exhibit 99.1 for text of footnote (1).",
+    "F6": "See Exhibit 99.1 for text of footnote (6).",
+    "F5": "See Exhibit 99.1 for text of footnote (5).",
+    "F4": "See Exhibit 99.1 for text of footnote (4).",
+    "F3": "See Exhibit 99.1 for text of footnote (3).",
+    "F2": "See Exhibit 99.1 for text of footnote (2)."
+   },
+   "rows": [
+    {"date": "2025-09-03", "order": 0, "code": 1, "shares": 8400000, "side": 1, "after": 8913813, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F1,F2,F3,F4,F6", "balanceNotes": ""},
+    {"date": "2025-09-03", "order": 1, "code": 11, "shares": 41199, "side": 0, "after": 41199, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F5,F6", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "CCC Intelligent Solutions", "shares": 37342526, "lowestShares": 37342526, "filings": [
+  {"accession": "0000950170-25-032506", "filed": "2025-03-04", "owner": "1876216", "balances": [71403848, 2258343, 23680335],
+   "owners": [["1876216", "Young Lauren"]],
+   "notes": {
+    "F5": "See Exhibit 99.1 for text of footnote (5).",
+    "F4": "See Exhibit 99.1 for text of footnote (4).",
+    "F2": "See Exhibit 99.1 for text of footnote (2).",
+    "F3": "See Exhibit 99.1 for text of footnote (3)."
+   },
+   "rows": [
+    {"date": "2025-03-03", "order": 0, "code": 1, "shares": 30808368, "side": 1, "after": 71403848, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F2,F5", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 1, "code": 1, "shares": 974378, "side": 1, "after": 2258343, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F3,F5", "balanceNotes": ""},
+    {"date": "2025-03-03", "order": 2, "code": 1, "shares": 10217254, "side": 1, "after": 23680335, "nature": 1, "vehicle": "See Notes", "title": "Common Stock", "notes": "F4,F5", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950170-25-105850", "filed": "2025-08-08", "owner": "1876216", "balances": [27391934, 866345, 9084247],
+   "owners": [["1876216", "Young Lauren"]],
+   "notes": {
+    "F2": "See Exhibit 99.1 for text of footnote (2).",
+    "F3": "See Exhibit 99.1 for text of footnote (3).",
+    "F4": "See Exhibit 99.1 for text of footnote (4).",
+    "F5": "See Exhibit 99.1 for text of footnote (5)."
+   },
+   "rows": [
+    {"date": "2025-08-07", "order": 0, "code": 1, "shares": 22005957, "side": 1, "after": 27391934, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F2,F5", "balanceNotes": ""},
+    {"date": "2025-08-07", "order": 1, "code": 1, "shares": 695999, "side": 1, "after": 866345, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F3,F5", "balanceNotes": ""},
+    {"date": "2025-08-07", "order": 2, "code": 1, "shares": 7298044, "side": 1, "after": 9084247, "nature": 1, "vehicle": "See footnotes", "title": "Common Stock", "notes": "F4,F5", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "authID", "shares": 1522999, "lowestShares": 1522999, "filings": [
+  {"accession": "0001213900-25-085605", "filed": "2025-09-08", "owner": "1710737", "balances": [170834, 4367, 147627],
+   "owners": [["1710737", "Garchik Stephen Jeffrey"]],
+   "notes": {
+    "F4": "Held by Marla Garchik Irrevocable 2020 Trust of which Mr. Garchik is a beneficiary.",
+    "F2": "Held by the Garchik Irrevocable 2019 Trust of which Mr. Garchik is a trustee.",
+    "F3": "Held by Garchik Universal Limited Partnership, which Mr. Garchik jointly controls with his sister.",
+    "F1": "Stephen J. Garchik (\"Mr. Garchik\") disclaims beneficial ownership of any and all of the Issuer's securities reported herein in excess of his actual pecuniary interest."
+   },
+   "rows": [
+    {"date": "2025-09-04", "order": 0, "code": 11, "shares": 170834, "side": 0, "after": 170834, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F2", "balanceNotes": ""},
+    {"date": "2025-09-04", "order": 1, "code": 11, "shares": 4367, "side": 0, "after": 4367, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F3", "balanceNotes": ""},
+    {"date": "2025-09-04", "order": 2, "code": 11, "shares": 1123563, "side": 0, "after": 1123563, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-09-04", "order": 3, "code": 11, "shares": 147627, "side": 0, "after": 147627, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F4", "balanceNotes": ""}
+   ]},
+  {"accession": "0001213900-25-121955", "filed": "2025-12-16", "owner": "1710737", "balances": [130975, 170834, 147627],
+   "owners": [["1710737", "Garchik Stephen Jeffrey"]],
+   "notes": {
+    "F4": "Held by Marla Garchik Irrevocable 2020 Trust of which Mr. Garchik is a beneficiary.",
+    "F3": "Held by Garchik Universal Limited Partnership, which Mr. Garchik jointly controls with his sister.",
+    "F2": "Held by the Garchik Irrevocable 2019 Trust of which Mr. Garchik is a trustee.",
+    "F1": "Stephen J. Garchik (\"Mr. Garchik\") disclaims beneficial ownership of any and all of the Issuer's securities reported herein in excess of his actual pecuniary interest."
+   },
+   "rows": [
+    {"date": "2025-12-12", "order": 0, "code": 1, "shares": 50000, "side": 1, "after": 1073563, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-12-12", "order": 1, "code": 11, "shares": 130975, "side": 0, "after": 130975, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F3", "balanceNotes": ""},
+    {"date": "2025-12-12", "order": 2, "code": 11, "shares": 170834, "side": 0, "after": 170834, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F2", "balanceNotes": ""},
+    {"date": "2025-12-12", "order": 3, "code": 11, "shares": 147627, "side": 0, "after": 147627, "nature": 1, "vehicle": "See Footnotes", "title": "Common Stock", "notes": "F1,F4", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "5E Advanced Materials", "shares": 7730646, "lowestShares": 7730646, "filings": [
+  {"accession": "0001493152-25-009563", "filed": "2025-03-07", "owner": "2001144", "balances": [7026560],
+   "owners": [["2009683", "Ascend Capital Advisors (S) Pte. Ltd."], ["2009892", "Ascend Financial Holdings Ltd"], ["2009685", "Meridian Investments Corp"], ["2001327", "Susanto Halim"], ["2001144", "Ascend Global Investment Fund SPC - Strategic Segregated Portfolio"]],
+   "notes": {
+    "F3": "Ascend Global is the record holder of 3,629,929 shares of Common Stock and Meridian is the record holder of 3,396,631 shares of Common Stock. Ascend Global is the sole shareholder of Meridian, and may be deemed to share beneficial ownership of the securities held of record by Meridian. Ascend Financial Holdings Limited is the sole shareholder of Ascend Capital Advisors (S) Pte. Ltd., which is the sole partner of Ascend Global. As a result, each of the foregoing entities may be deemed to share beneficial ownership of the securities beneficially owned by Ascend Global. By virtue of his control of Ascend Financial, Mr. Susanto may also be deemed to share beneficial ownership of the securities beneficially owned by Ascend Global under Section 13(d) of the Securities Exchange Act of 1934 (as amended) and the rules promulgated by the U.S. Securities and Exchange Commission thereunder. Mr. Susanto disclaims beneficial ownership of the securities beneficially owned by Ascend Global.",
+    "F2": "All information in this Form 4 reflects the impact of the Issuer's 1-for-23 reverse stock split effected on February 14, 2025.",
+    "F1": "On March 5, 2025, the Convertible Notes were exchanged for shares of Common Stock pursuant to an Exchange Agreement dated January 14, 2025 among the Issuer, BEP Special Situations IV LLC, Ascend Global Investment Fund SPC (\"Ascend Global\"), and Meridian Investments Corporation (\"Meridian\")."
+   },
+   "rows": [
+    {"date": "2025-03-05", "order": 0, "code": 3, "shares": 6793262, "side": 0, "after": 7026560, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": "F2"}
+   ]},
+  {"accession": "0001493152-25-010593", "filed": "2025-03-17", "owner": "2001144", "balances": [7730646],
+   "owners": [["2009683", "Ascend Capital Advisors (S) Pte. Ltd."], ["2001144", "Ascend Global Investment Fund SPC - Strategic Segregated Portfolio"], ["2009892", "Ascend Financial Holdings Ltd"], ["2001327", "Susanto Halim"], ["2009685", "Meridian Investments Corp"]],
+   "notes": {
+    "F2": "Ascend Global is the record holder of 3,981,972 shares of Common Stock and Meridian is the record holder of 3,748,674 shares of Common Stock. Ascend Global is the sole shareholder of Meridian, and may be deemed to share beneficial ownership of the securities held of record by Meridian. Ascend Financial Holdings Limited is the sole shareholder of Ascend Capital Advisors (S) Pte. Ltd., which is the sole partner of Ascend Global. As a result, each of the foregoing entities may be deemed to share beneficial ownership of the securities beneficially owned by Ascend Global. By virtue of his control of Ascend Financial, Mr. Susanto may also be deemed to share beneficial ownership of the securities beneficially owned by Ascend Global under Section 13(d) of the Securities Exchange Act of 1934 (as amended) and the rules promulgated by the U.S. Securities and Exchange Commission thereunder. Mr. Susanto disclaims beneficial ownership of the securities beneficially owned by Ascend Global.",
+    "F1": "On March 13, 2025, Ascend Global Investment Fund SPC (\"Ascend Global\") and Meridian Investments Corporation (\"Meridian\") each acquired 352,043 shares of Common Stock and warrants to purchase up to 1,408,173 shares of Common Stock pursuant to a Subscription Agreement dated January 14, 2025 among the Issuer, BEP Special Situations IV LLC, Ascend Global and Meridian."
+   },
+   "rows": [
+    {"date": "2025-03-13", "order": 0, "code": 2, "shares": 704086, "side": 0, "after": 7730646, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Coursera", "shares": 12973999, "lowestShares": 12973999, "filings": [
+  {"accession": "0000950170-25-077141", "filed": "2025-05-23", "owner": "1237289", "balances": [10661886, 2205883],
+   "owners": [["1237289", "SANDELL SCOTT D"]],
+   "notes": {
+    "F2": "The Reporting Person is a manager of NEA 13 GP, LLC (\"NEA 13 GP\"), which is the sole general partner of NEA Partners 13, L.P. (\"NEA Partners 13\"). NEA Partners 13 is the sole general partner of NEA 13, the direct beneficial owner of the securities. The Reporting Person disclaims beneficial ownership within the meaning of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise of such portion of the securities held by NEA 13 in which the Reporting Person has no pecuniary interest.",
+    "F3": "The Reporting Person is a manager of NEA 17 GP, LLC, which is the sole general partner of NEA Partners 17, L.P. (\"NEA Partners 17\"). NEA Partners 17 is the sole general partner of New Enterprise Associates 17, L.P. (\"NEA 17\"), which is the direct beneficial owner of the securities. The Reporting Person disclaims beneficial ownership, within the meaning of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise of such portion of the securities held by NEA 17 in which the Reporting Person has no pecuniary interest."
+   },
+   "rows": [
+    {"date": "2025-05-21", "order": 0, "code": 2, "shares": 21765, "side": 0, "after": 71970, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2025-05-21", "order": 1, "code": 11, "shares": 10661886, "side": 0, "after": 10661886, "nature": 1, "vehicle": "See Note 2", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-05-21", "order": 2, "code": 11, "shares": 2205883, "side": 0, "after": 2205883, "nature": 1, "vehicle": "See Note 3", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-271336", "filed": "2026-06-15", "owner": "1237289", "balances": [10661886, 2205883],
+   "owners": [["1237289", "SANDELL SCOTT D"]],
+   "notes": {
+    "F2": "The Reporting Person is a manager of NEA 13 GP, LLC, which is the sole general partner of NEA Partners 13, L.P. (\"NEA Partners 13\"). NEA Partners 13 is the sole general partner of New Enterprise Associates 13, L.P. (\"NEA 13\"), the direct beneficial owner of the securities. The Reporting Person disclaims beneficial ownership within the meaning of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise of such portion of the securities held by NEA 13 in which the Reporting Person has no pecuniary interest.",
+    "F3": "The Reporting Person is a manager of NEA 17 GP, LLC, which is the sole general partner of NEA Partners 17, L.P. (\"NEA Partners 17\"). NEA Partners 17 is the sole general partner of New Enterprise Associates 17, L.P. (\"NEA 17\"), which is the direct beneficial owner of the securities. The Reporting Person disclaims beneficial ownership within the meaning of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise of such portion of the securities held by NEA 17 in which the Reporting Person has no pecuniary interest."
+   },
+   "rows": [
+    {"date": "2026-06-11", "order": 0, "code": 2, "shares": 34260, "side": 0, "after": 106230, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-06-11", "order": 1, "code": 11, "shares": 10661886, "side": 0, "after": 10661886, "nature": 1, "vehicle": "See Note 2", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2026-06-11", "order": 2, "code": 11, "shares": 2205883, "side": 0, "after": 2205883, "nature": 1, "vehicle": "See Note 3", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Braze", "shares": 1743219, "lowestShares": 1743219, "filings": [
+  {"accession": "0001888935-26-000021", "filed": "2026-08-21", "owner": "1888935", "balances": [28564],
+   "owners": [["1888935", "Hyman Jonathan"]],
+   "notes": {
+    "F3": "Of the reported shares, 225,596 shares are represented by restricted stock units and performance-based restricted stock units.",
+    "F7": "The securities are held by a family trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares.",
+    "F6": "The securities are held by a personal trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares."
+   },
+   "rows": [
+    {"date": "2026-08-19", "order": 0, "code": 1, "shares": 2288, "side": 1, "after": 1202344, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-19", "order": 1, "code": 1, "shares": 6925, "side": 1, "after": 1195419, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-19", "order": 2, "code": 1, "shares": 200, "side": 1, "after": 1195219, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-19", "order": 3, "code": 11, "shares": 350000, "side": 0, "after": 350000, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-19", "order": 4, "code": 11, "shares": 221436, "side": 0, "after": 221436, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F7", "balanceNotes": ""},
+    {"date": "2026-08-19", "order": 5, "code": 11, "shares": 28564, "side": 0, "after": 28564, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F7", "balanceNotes": ""}
+   ]},
+  {"accession": "0001888935-26-000023", "filed": "2026-08-26", "owner": "1888935", "balances": [350000, 221436, 28564],
+   "owners": [["1888935", "Hyman Jonathan"]],
+   "notes": {
+    "F4": "The securities are held by a personal trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares.",
+    "F3": "Of the reported shares, 225,596 shares are represented by restricted stock units and performance-based restricted stock units.",
+    "F5": "The securities are held by a family trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares."
+   },
+   "rows": [
+    {"date": "2026-08-24", "order": 0, "code": 1, "shares": 10000, "side": 1, "after": 1185219, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-24", "order": 1, "code": 11, "shares": 350000, "side": 0, "after": 350000, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2026-08-24", "order": 2, "code": 11, "shares": 221436, "side": 0, "after": 221436, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2026-08-24", "order": 3, "code": 11, "shares": 28564, "side": 0, "after": 28564, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F5", "balanceNotes": ""}
+   ]},
+  {"accession": "0001888935-26-000025", "filed": "2026-08-28", "owner": "1888935", "balances": [350000, 221436, 28564],
+   "owners": [["1888935", "Hyman Jonathan"]],
+   "notes": {
+    "F6": "The securities are held by a family trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares.",
+    "F5": "The securities are held by a personal trust. The Reporting Person shares voting and investment control of the shares and may be deemed to beneficially own the shares.",
+    "F3": "Of the reported shares, 225,596 shares are represented by restricted stock units and performance-based restricted stock units."
+   },
+   "rows": [
+    {"date": "2026-08-27", "order": 0, "code": 1, "shares": 32680, "side": 1, "after": 1152539, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-27", "order": 1, "code": 1, "shares": 9320, "side": 1, "after": 1143219, "nature": 0, "vehicle": null, "title": "Class A Common Stock", "notes": "", "balanceNotes": "F3"},
+    {"date": "2026-08-27", "order": 2, "code": 11, "shares": 350000, "side": 0, "after": 350000, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2026-08-27", "order": 3, "code": 11, "shares": 221436, "side": 0, "after": 221436, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F6", "balanceNotes": ""},
+    {"date": "2026-08-27", "order": 4, "code": 11, "shares": 28564, "side": 0, "after": 28564, "nature": 1, "vehicle": "See footnote", "title": "Class A Common Stock", "notes": "F6", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "RXO", "shares": 442100, "lowestShares": 442100, "filings": [
+  {"accession": "0000950142-26-001263", "filed": "2026-05-04", "owner": "1949694", "balances": [271767],
+   "owners": [["1949694", "Wilkerson Andrew M."]],
+   "notes": {
+    "F2": "The shares are held by a limited liability company that is controlled by the Reporting Person."
+   },
+   "rows": [
+    {"date": "2026-05-02", "order": 0, "code": 3, "shares": 92931, "side": 0, "after": 202928, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-05-02", "order": 1, "code": 5, "shares": 40370, "side": 1, "after": 162558, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-05-02", "order": 2, "code": 11, "shares": 7775, "side": 0, "after": 7775, "nature": 1, "vehicle": "By Trust", "title": "Common Stock", "notes": "", "balanceNotes": ""},
+    {"date": "2026-05-02", "order": 3, "code": 11, "shares": 271767, "side": 0, "after": 271767, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950142-26-001456", "filed": "2026-05-19", "owner": "1949694", "balances": [430475],
+   "owners": [["1949694", "Wilkerson Andrew M."]],
+   "notes": {
+    "F2": "The shares reported in Column 5 of Table I have been adjusted to correct a prior classification error with respect to direct and indirect ownership, and this adjustment did not impact the total number of shares reported as beneficially owned by the Reporting Person.",
+    "F3": "The shares are held by a limited liability company that is controlled by the Reporting Person."
+   },
+   "rows": [
+    {"date": "2026-05-15", "order": 0, "code": 7, "shares": 168943, "side": 1, "after": 7775, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-05-15", "order": 1, "code": 7, "shares": 168943, "side": 0, "after": 430475, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": "F2"},
+    {"date": "2026-05-15", "order": 2, "code": 11, "shares": 3850, "side": 0, "after": 3850, "nature": 1, "vehicle": "By Trust", "title": "Common Stock", "notes": "", "balanceNotes": "F2"}
+   ]}
+ ]},
+ {"company": "Matador", "shares": 5450980, "lowestShares": 5450980, "filings": [
+  {"accession": "0001628280-26-001420", "filed": "2026-01-08", "owner": "1540655", "balances": [109221, 109221],
+   "owners": [["1540655", "Foran Joseph Wm"]],
+   "notes": {
+    "F5": "Represents shares held of record by the Foran 2012 Savings Trust for which the reporting person's spouse is a trustee. Includes shares held by the trust following a contribution of shares by the reporting person to the trust, pursuant to the terms thereof.",
+    "F15": "Represents shares held of record by the NNF 2025-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F7": "Represents shares held of record by Sage Resources, Ltd., which is a limited partnership owned by the reporting person's family, including the reporting person.",
+    "F2": "Includes shares acquired pursuant to the Issuer's Employee Stock Purchase Plan. Such acquisitions are exempt under Rule 16-b3.",
+    "F4": "The reporting person states that neither the filing of this statement nor anything herein shall be deemed an admission that such person is, for purposes of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise, the beneficial owner of these shares. The reporting person disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest therein.",
+    "F16": "Represents shares held of record by the JWF 2025-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F17": "Represents shares held of record by the NNF 2025-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F8": "Represents shares held of record collectively by the LRF 2011 Non-GST Trust, WJF 2011 Non-GST Trust, JNF 2011 Non-GST Trust, SIF 2011 Non-GST Trust and MCF 2011 Non-GST Trust (collectively, the \"2011 Non-GST Trusts\"). The reporting person and his spouse, as settlors of each of the 2011 Non-GST Trusts, retain the power of substitution with respect to the property of the 2011 Non-GST Trusts.",
+    "F9": "Represents shares held of record collectively by the LRF 2020 Non-GST Trust, WJF 2020 Non-GST Trust, SIF 2020 Non-GST Trust and MCF 2020 Non-GST Trust (collectively, the \"2020 Non-GST Trusts\"). The reporting person and his spouse, as settlors of each of the 2020 Non-GST Trusts, retain the power of substitution with respect to the property of the 2020 Non-GST Trusts.",
+    "F10": "Represents shares held of record by the JWF 2024-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F11": "Represents shares held of record by the NNF 2024-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F12": "Represents shares held of record by the JWF 2024-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F13": "Represents shares held of record by the NNF 2024-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F14": "Represents shares held of record by the JWF 2025-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F6": "Represents shares held of record by the Foran 2012 Security Trust for which the reporting person is the trustee. Includes shares held by the trust following a contribution of shares by the reporting person's spouse to the trust, pursuant to the terms thereof."
+   },
+   "rows": [
+    {"date": "2026-01-06", "order": 0, "code": 2, "shares": 11600, "side": 0, "after": 35652, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-01-06", "order": 1, "code": 5, "shares": 4798, "side": 1, "after": 30854, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-01-06", "order": 2, "code": 11, "shares": 519881, "side": 0, "after": 519881, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 3, "code": 11, "shares": 484532, "side": 0, "after": 484532, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 4, "code": 11, "shares": 1105913, "side": 0, "after": 1105913, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 5, "code": 11, "shares": 1137182, "side": 0, "after": 1137182, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 6, "code": 11, "shares": 1347912, "side": 0, "after": 1347912, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 7, "code": 11, "shares": 109221, "side": 0, "after": 109221, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F10", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 8, "code": 11, "shares": 109221, "side": 0, "after": 109221, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F11", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 9, "code": 11, "shares": 35123, "side": 0, "after": 35123, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F12", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 10, "code": 11, "shares": 35123, "side": 0, "after": 35123, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F13", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 11, "code": 11, "shares": 175766, "side": 0, "after": 175766, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F14", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 12, "code": 11, "shares": 175766, "side": 0, "after": 175766, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F15", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 13, "code": 11, "shares": 92009, "side": 0, "after": 92009, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F16", "balanceNotes": "F4"},
+    {"date": "2026-01-06", "order": 14, "code": 11, "shares": 92009, "side": 0, "after": 92009, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F17", "balanceNotes": "F4"}
+   ]},
+  {"accession": "0001628280-26-013555", "filed": "2026-03-03", "owner": "1540655", "balances": [238200, 238200],
+   "owners": [["1540655", "Foran Joseph Wm"]],
+   "notes": {
+    "F13": "Represents shares held of record by the NNF 2025-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F12": "Represents shares held of record by the JWF 2025-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F14": "Represents shares held of record by the JWF 2025-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F15": "Represents shares held of record by the NNF 2025-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F5": "Represents shares held of record by the Foran 2012 Savings Trust for which the reporting person's spouse is a trustee. Includes shares held by the trust following a contribution of shares by the reporting person to the trust, pursuant to the terms thereof.",
+    "F17": "Represents shares held of record by the NNF 2026-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power. Includes 109,221 shares transferred to the trust following their distribution from NNF 2024-1 GRAT to its settlor and 128,979 shares transferred to the trust following their distribution from the NNF 2025-1 GRAT to its settlor, each being annuity payments required by the terms of the respective trusts.",
+    "F16": "Represents shares held of record by the JWF 2026-1 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power. Includes 109,221 shares transferred to the trust following their distribution from JWF 2024-1 GRAT to its settlor and 128,979 shares transferred to the trust following their distribution from the JWF 2025-1 GRAT to its settlor, each being annuity payments required by the terms of the respective trusts.",
+    "F4": "The reporting person states that neither the filing of this statement nor anything herein shall be deemed an admission that such person is, for purposes of Section 16 of the Securities Exchange Act of 1934, as amended, or otherwise, the beneficial owner of these shares. The reporting person disclaims beneficial ownership of these shares, except to the extent of his pecuniary interest therein.",
+    "F3": "Reflects the total number of shares directly held by the reporting person following contributions of shares by the reporting person and the reporting person's spouse to the Foran 2012 Savings Trust and the Foran 2012 Security Trust, pursuant to the terms thereof.",
+    "F11": "Represents shares held of record by the NNF 2024-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F10": "Represents shares held of record by the JWF 2024-2 GRAT, for which the reporting person is the trustee and over which the reporting person has sole voting and investment power.",
+    "F9": "Represents shares held of record collectively by the LRF 2020 Non-GST Trust, WJF 2020 Non-GST Trust, SIF 2020 Non-GST Trust and MCF 2020 Non-GST Trust (collectively, the \"2020 Non-GST Trusts\"). The reporting person and his spouse, as settlors of each of the 2020 Non-GST Trusts, retain the power of substitution with respect to the property of the 2020 Non-GST Trusts.",
+    "F8": "Represents shares held of record collectively by the LRF 2011 Non-GST Trust, WJF 2011 Non-GST Trust, JNF 2011 Non-GST Trust, SIF 2011 Non-GST Trust and MCF 2011 Non-GST Trust (collectively, the \"2011 Non-GST Trusts\"). The reporting person and his spouse, as settlors of each of the 2011 Non-GST Trusts, retain the power of substitution with respect to the property of the 2011 Non-GST Trusts.",
+    "F7": "Represents shares held of record by Sage Resources, Ltd., which is a limited partnership owned by the reporting person's family, including the reporting person.",
+    "F6": "Represents shares held of record by the Foran 2012 Security Trust for which the reporting person is the trustee. Includes shares held by the trust following a contribution of shares by the reporting person's spouse to the trust, pursuant to the terms thereof.",
+    "F2": "Includes shares acquired pursuant to the Issuer's Employee Stock Purchase Plan. Such acquisitions are exempt under Rule 16-b3."
+   },
+   "rows": [
+    {"date": "2026-02-27", "order": 0, "code": 0, "shares": 468, "side": 0, "after": 2322, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2,F3"},
+    {"date": "2026-02-27", "order": 1, "code": 11, "shares": 534381, "side": 0, "after": 534381, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 2, "code": 11, "shares": 499032, "side": 0, "after": 499032, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F6", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 3, "code": 11, "shares": 1105913, "side": 0, "after": 1105913, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F7", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 4, "code": 11, "shares": 1137182, "side": 0, "after": 1137182, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F8", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 5, "code": 11, "shares": 1347912, "side": 0, "after": 1347912, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 6, "code": 11, "shares": 35123, "side": 0, "after": 35123, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F10", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 7, "code": 11, "shares": 35123, "side": 0, "after": 35123, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F11", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 8, "code": 11, "shares": 46787, "side": 0, "after": 46787, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F12", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 9, "code": 11, "shares": 46787, "side": 0, "after": 46787, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F13", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 10, "code": 11, "shares": 92009, "side": 0, "after": 92009, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F14", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 11, "code": 11, "shares": 92009, "side": 0, "after": 92009, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F15", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 12, "code": 11, "shares": 238200, "side": 0, "after": 238200, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F16", "balanceNotes": "F4"},
+    {"date": "2026-02-27", "order": 13, "code": 11, "shares": 238200, "side": 0, "after": 238200, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F17", "balanceNotes": "F4"}
+   ]}
+ ]},
+ {"company": "HubSpot", "shares": 105935, "lowestShares": 105935, "filings": [
+  {"accession": "0001193125-26-219419", "filed": "2026-05-12", "owner": "1753409", "balances": [5575],
+   "owners": [["1753409", "Rangan Yamini"]],
+   "notes": {
+    "F2": "Shares held by the KK 2024 GRAT Grantor Retained Annuity Trust dated March 1, 2024 for which the reporting person is the trustee.",
+    "F1": "Includes 2,595 shares returned to the reporting person as an annuity payment by the KK 2024 GRAT Grantor Retained Annuity Trust dated March 1, 2024 for which the reporting person is the trustee."
+   },
+   "rows": [
+    {"date": "2026-05-12", "order": 0, "code": 0, "shares": 2750, "side": 0, "after": 102982, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2026-05-12", "order": 1, "code": 11, "shares": 5575, "side": 0, "after": 5575, "nature": 1, "vehicle": "See Footnote.", "title": "Common Stock", "notes": "F2", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-26-253841", "filed": "2026-06-02", "owner": "1753409", "balances": [],
+   "owners": [["1753409", "Rangan Yamini"]],
+   "notes": {
+    "F2": "Includes 5,575 shares received by the reporting person in connection with the termination of the KK 2024 GRAT Grantor Retained Annuity Trust dated March 1, 2024 for which the reporting person was the trustee."
+   },
+   "rows": [
+    {"date": "2026-06-01", "order": 0, "code": 5, "shares": 2622, "side": 1, "after": 105935, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"}
+   ]}
+ ]},
+ {"company": "John Marshall Bancorp", "shares": 598642, "lowestShares": 598642, "filings": [
+  {"accession": "0001415889-25-009347", "filed": "2025-04-01", "owner": "1318894", "balances": [111520],
+   "owners": [["1318894", "Kinney Jonathan Craig"]],
+   "notes": {
+    "F3": "Shares owned by Tranz Dominion, LLC, an affiliated company of the reporting person.",
+    "F2": "Includes 2,686 shares relating to unvested restricted stock awards issuable upon vesting."
+   },
+   "rows": [
+    {"date": "2025-01-31", "order": 0, "code": 0, "shares": 400, "side": 0, "after": 203540, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2025-02-03", "order": 1, "code": 0, "shares": 500, "side": 0, "after": 111398, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-02-04", "order": 2, "code": 0, "shares": 122, "side": 0, "after": 111520, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0001415889-25-009351", "filed": "2025-04-01", "owner": "1318894", "balances": [276580],
+   "owners": [["1318894", "Kinney Jonathan Craig"]],
+   "notes": {
+    "F1": "1. Includes 2,686 shares relating to unvested restricted stock awards subject to vesting. Also includes shares held by entities wholly owned by the reporting person that are disregarded for tax purposes, including 111,520 shares previously reported as indirectly owned through Tranz Dominion, LLC.",
+    "F2": "Shares owned by KF Associates, an affiliated company of the reporting person."
+   },
+   "rows": [
+    {"date": "2025-02-20", "order": 0, "code": 0, "shares": 178, "side": 0, "after": 315238, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2025-02-20", "order": 1, "code": 0, "shares": 400, "side": 0, "after": 315638, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2025-02-21", "order": 2, "code": 0, "shares": 400, "side": 0, "after": 316038, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2025-02-21", "order": 3, "code": 0, "shares": 400, "side": 0, "after": 316438, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F1"},
+    {"date": "2025-02-21", "order": 4, "code": 0, "shares": 1184, "side": 0, "after": 276580, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 5, "code": 11, "shares": 0, "side": 0, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2025-02-20", "order": 6, "code": 11, "shares": 5624, "side": 0, "after": 5624, "nature": 1, "vehicle": "Shares owned by spouse", "title": "Common Stock", "notes": "", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Xos", "shares": 517756, "lowestShares": 517756, "filings": [
+  {"accession": "0001819493-24-000180", "filed": "2024-11-12", "owner": "1877933", "balances": [5626],
+   "owners": [["1877933", "Semler Dakota"]],
+   "notes": {
+    "F4": "Shares held by Emerald Green Trust, of which Mr. Semler is a beneficiary.",
+    "F3": "Shares held by GenFleet LLC. Mr. Semler may be deemed to beneficially own securities held by GenFleet, LLC by virtue of his indirect beneficial ownership interest in such entity.",
+    "F2": "Includes 329,276 unvested RSUs."
+   },
+   "rows": [
+    {"date": "2024-11-10", "order": 0, "code": 5, "shares": 842, "side": 1, "after": 475308, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2024-11-10", "order": 1, "code": 11, "shares": 5626, "side": 0, "after": 5626, "nature": 1, "vehicle": "GenFleet LLC", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2024-11-10", "order": 2, "code": 11, "shares": 1791530, "side": 0, "after": 1791530, "nature": 1, "vehicle": "Emerald Green Trust", "title": "Common Stock", "notes": "F4", "balanceNotes": ""}
+   ]},
+  {"accession": "0001819493-24-000201", "filed": "2024-12-13", "owner": "1877933", "balances": [0],
+   "owners": [["1877933", "Semler Dakota"]],
+   "notes": {
+    "F4": "The Reporting Person had previously reported indirect beneficial ownership of shares held by GenFleet LLC, a limited liability company whose sole member is a trust of which the Reporting Person is a beneficiary, and by Emerald Green Trust, a trust of which the Reporting Person is a beneficiary. The Reporting Person is no longer reporting holdings of such entities, because the Reporting Person is not a beneficial owner of such shares within the meaning of Rule 16a-1(a)(2) promulgated under the Securities Exchange Act of 1934, as amended.",
+    "F2": "Includes 365,275 unvested RSUs."
+   },
+   "rows": [
+    {"date": "2024-12-10", "order": 0, "code": 2, "shares": 46027, "side": 0, "after": 521335, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2024-12-10", "order": 1, "code": 5, "shares": 3579, "side": 1, "after": 517756, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2024-12-10", "order": 2, "code": 11, "shares": 0, "side": 0, "after": 0, "nature": 1, "vehicle": "See Footnote (4)", "title": "Common Stock", "notes": "", "balanceNotes": "F4"}
+   ]}
+ ]},
+ {"company": "D-Wave", "shares": 138677, "lowestShares": 138677, "filings": [
+  {"accession": "0001907982-25-000190", "filed": "2025-08-15", "owner": "1198055", "balances": [24659],
+   "owners": [["1198055", "WEST STEVEN M"]],
+   "notes": {
+    "F3": "Emerging Company Partners LLC is the record holder of such securities. The reporting person controls this entity.",
+    "F1": "Includes 19,837 shares of unvested restricted stock units."
+   },
+   "rows": [
+    {"date": "2025-08-13", "order": 2, "code": 11, "shares": 24659, "side": 0, "after": 24659, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, par value $0.0001 per share (\"Common Stock\")", "notes": "F3", "balanceNotes": ""}
+   ]},
+  {"accession": "0001907982-25-000194", "filed": "2025-08-20", "owner": "1198055", "balances": [237840],
+   "owners": [["1198055", "WEST STEVEN M"]],
+   "notes": {
+    "F5": "Following the reported transaction, the reporting person was (i) the direct beneficial owner of 131,626 shares of Common Stock, including 106,626 unvested RSUs; (ii) the indirect beneficial owner of 129,355 shares of Common Stock through the West-Karam Family Trust; and (iii) the indirect beneficial owner of 0 shares of Common Stock through Emerging Company Partners LLC.",
+    "F7": "Following the reported transaction, the reporting person was (i) the direct beneficial owner of 44,837 shares of Common Stock, including 19,837 unvested RSUs; and (ii) the indirect beneficial owner of 237,840 shares of Common Stock through the West-Karam Family Trust.",
+    "F6": "Emerging Company Partners LLC is the record holder of such securities. The reporting person controls this entity.",
+    "F4": "West-Karam Family Trust is the record holder of such securities. The reporting person is trustee of the West-Karam Family Trust, of which the reporting person and members of the reporting person's immediate family are the sole beneficiaries. The reporting person remains the beneficial owner of the securities held by the trust.",
+    "F3": "The reporting person's beneficial ownership of Common Stock as of the date of this filing is reflected in the Form 4/A filed on August 20, 2025.",
+    "F2": "Following the reported transaction, the reporting person was (i) the direct beneficial owner of 131,626 shares of Common Stock, including 106,626 unvested restricted stock units (\"RSUs\"); (ii) the indirect beneficial owner of 104,696 shares of Common Stock through the West-Karam Family Trust; and (iii) the indirect beneficial owner of 24,659 shares of Common Stock through Emerging Company Partners LLC."
+   },
+   "rows": [
+    {"date": "2025-08-05", "order": 4, "code": 7, "shares": 108485, "side": 1, "after": 44837, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.0001 per share (\"Common Stock\")", "notes": "", "balanceNotes": "F3,F7"},
+    {"date": "2025-08-05", "order": 5, "code": 7, "shares": 108485, "side": 0, "after": 237840, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, par value $0.0001 per share (\"Common Stock\")", "notes": "F4", "balanceNotes": "F3,F7"}
+   ]},
+  {"accession": "0001907982-25-000196", "filed": "2025-08-20", "owner": "1198055", "balances": [118840],
+   "owners": [["1198055", "WEST STEVEN M"]],
+   "notes": {
+    "F3": "Consists of 19,837 unvested restricted stock units.",
+    "F1": "West-Karam Family Trust is the record holder of such securities. The reporting person is trustee of the West-Karam Family Trust, of which the reporting person and members of the reporting person's immediate family are the sole beneficiaries. The reporting person remains the beneficial owner of the securities held by the trust."
+   },
+   "rows": [
+    {"date": "2025-08-13", "order": 0, "code": 1, "shares": 119000, "side": 1, "after": 118840, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock, par value $0.0001 per share (\"Common Stock\")", "notes": "F1", "balanceNotes": ""},
+    {"date": "2025-08-13", "order": 1, "code": 1, "shares": 25000, "side": 1, "after": 19837, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.0001 per share (\"Common Stock\")", "notes": "", "balanceNotes": "F3"}
+   ]}
+ ]},
+ {"company": "Clarivate", "shares": 15775995, "lowestShares": 15775995, "filings": [
+  {"accession": "0000950103-24-016687", "filed": "2024-11-22", "owner": "1393014", "balances": [3465000, 12259847],
+   "owners": [["1393014", "Angelakis Michael J"]],
+   "notes": {
+    "F7": "Mr. Angelakis disclaims beneficial ownership of the reported securities except to the extent of his pecuniary interest therein.",
+    "F5": "Reflects ordinary shares of Clarivate held directly by Atairos Strategic Partners, L.P. Mr. Angelakis directly or indirectly controls a majority of the voting power of Atairos Partners GP, Inc. Atairos Partners GP, Inc. is the sole member of Atairos Strategic Partners GP, LLC, which is the general partner of Atairos Strategic Partners, L.P.",
+    "F6": "Reflects ordinary shares of Clarivate held directly by A-PQ Holdings. Mr. Angelakis directly or indirectly controls a majority of the voting power of Atairos Partners GP, Inc. Atairos Partners GP, Inc. is the general partner of Atairos Partners, L.P., which is the sole voting shareholder of Atairos Group, Inc. Atairos Group, Inc. is the sole member of A-PQ Holdings."
+   },
+   "rows": [
+    {"date": "2024-11-20", "order": 0, "code": 0, "shares": 1500000, "side": 0, "after": 1500000, "nature": 1, "vehicle": "See Footnote", "title": "Ordinary Shares", "notes": "F5,F7", "balanceNotes": ""},
+    {"date": "2024-11-21", "order": 1, "code": 0, "shares": 1200000, "side": 0, "after": 2700000, "nature": 1, "vehicle": "See Footnote", "title": "Ordinary Shares", "notes": "F5,F7", "balanceNotes": ""},
+    {"date": "2024-11-22", "order": 2, "code": 0, "shares": 765000, "side": 0, "after": 3465000, "nature": 1, "vehicle": "See Footnote", "title": "Ordinary Shares", "notes": "F5,F7", "balanceNotes": ""},
+    {"date": "2024-11-20", "order": 3, "code": 11, "shares": 56094, "side": 0, "after": 56094, "nature": 0, "vehicle": null, "title": "Ordinary Shares", "notes": "", "balanceNotes": ""},
+    {"date": "2024-11-20", "order": 4, "code": 11, "shares": 12259847, "side": 0, "after": 12259847, "nature": 1, "vehicle": "See Footnote", "title": "Ordinary Shares", "notes": "F6,F7", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950103-25-005852", "filed": "2025-05-08", "owner": "1393014", "balances": [15724847],
+   "owners": [["1393014", "Angelakis Michael J"]],
+   "notes": {
+    "F2": "Reflects (i) 3,465,000 ordinary shares of Clarivate indirectly held by Atairos Strategic Partners, L.P. and (ii) 12,259,847 ordinary shares of Clarivate held indirectly by A-PQ Holdings.",
+    "F4": "Mr. Angelakis disclaims beneficial ownership of the reported securities except to the extent of his pecuniary interest therein",
+    "F3": "Mr. Angelakis directly or indirectly controls a majority of the voting power of Atairos Partners GP, Inc. Atairos Partners GP, Inc. is (i) the sole member of Atairos Strategic Partners GP, LLC (which is the general partner of Atairos Strategic Partners, L.P.) and (ii) the general partner of Atairos Partners, L.P. (which is the sole voting shareholder of Atairos Group, Inc., which is the sole member of A-PQ Holdings)."
+   },
+   "rows": [
+    {"date": "2025-05-06", "order": 0, "code": 5, "shares": 4946, "side": 1, "after": 51148, "nature": 0, "vehicle": null, "title": "Ordinary Shares", "notes": "", "balanceNotes": ""},
+    {"date": "2025-05-06", "order": 1, "code": 11, "shares": 15724847, "side": 0, "after": 15724847, "nature": 1, "vehicle": "See Footnotes", "title": "Ordinary Shares", "notes": "F2,F3,F4", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "Riley Exploration", "shares": 2619035, "lowestShares": 2619035, "filings": [
+  {"accession": "0001140361-26-006173", "filed": "2026-02-19", "owner": "1210010", "balances": [1715219, 390860, 1784113],
+   "owners": [["1210010", "Lawrence Bryan H."]],
+   "notes": {
+    "F5": "These securities are owned directly by Yorktown Energy Partners XI, L.P. (\"Yorktown XI\"). The reporting person is a member and a manager of Yorktown XI Associates LLC, the general partner of Yorktown XI Company LP, the general partner of Yorktown XI.",
+    "F3": "These securities are owned directly by Riley Exploration Group, LLC (\"REG\"). Yorktown Energy Partners IX, L.P. (\"Yorktown IX\") and Yorktown Energy Partners X, L.P. (\"Yorktown X\") are members who together control REG. The reporting person is a member and a manager of Yorktown IX Associates LLC, the general partner of Yorktown IX Company LP, the general partner of Yorktown IX. The reporting person is a member and a manager of Yorktown X Associates LLC, the general partner of Yorktown X Company LP, the general partner of Yorktown X.",
+    "F2": "The reporting person disclaims beneficial ownership of these securities except to the extent of his pecuniary interest therein, and this report shall not be deemed an admission that the reporting person is the beneficial owner of the securities for Section 16 or any other purpose.",
+    "F4": "These securities are owned directly by Yorktown X. The reporting person is a member and a manager of Yorktown X Associates LLC, the general partner of Yorktown X Company LP, the general partner of Yorktown X."
+   },
+   "rows": [
+    {"date": "2025-11-21", "order": 0, "code": 10, "shares": 250000, "side": 1, "after": 1715219, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F3", "balanceNotes": "F2"},
+    {"date": "2025-11-21", "order": 1, "code": 11, "shares": 390860, "side": 0, "after": 390860, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F4", "balanceNotes": "F2"},
+    {"date": "2025-11-21", "order": 2, "code": 11, "shares": 1784113, "side": 0, "after": 1784113, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F5", "balanceNotes": "F2"},
+    {"date": "2025-11-21", "order": 3, "code": 11, "shares": 15761, "side": 0, "after": 15761, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.001 per share", "notes": "", "balanceNotes": ""}
+   ]},
+  {"accession": "0001140361-26-014813", "filed": "2026-04-15", "owner": "1210010", "balances": [0, 7348, 0, 81036, 715219, 1784113],
+   "owners": [["1210010", "Lawrence Bryan H."]],
+   "notes": {
+    "F5": "These securities are owned directly by Yorktown IX Company. The reporting person is a member and a manager of Yorktown IX Associates, the general partner of Yorktown IX Company.",
+    "F6": "These securities are owned directly by Yorktown X. The reporting person is a member and a manager of Yorktown X Associates LLC (\"Yorktown X Associates\"), the general partner of Yorktown X Company LP (\"Yorktown X Company\"), the general partner of Yorktown X.",
+    "F7": "These securities are owned directly by Yorktown X Company. The reporting person is a member and a manager of Yorktown X Associates, the general partner of Yorktown X Company.",
+    "F8": "These securities are owned directly by REG. Yorktown IX and Yorktown X are members who together control REG. The reporting person is a member and a manager of Yorktown IX Associates, the general partner of Yorktown IX Company, the general partner of Yorktown IX. The reporting person is a member and a manager of Yorktown X Associates, the general partner of Yorktown X Company, the general partner of Yorktown X.",
+    "F4": "These securities are owned directly by Yorktown IX. The reporting person is a member and a manager of Yorktown IX Associates LLC (\"Yorktown IX Associates\"), the general partner of Yorktown IX Company LP (\"Yorktown IX Company\"), the general partner of Yorktown IX.",
+    "F3": "The reporting person disclaims beneficial ownership of these securities except to the extent of his pecuniary interest therein, and this report shall not be deemed an admission that the reporting person is the beneficial owner of the securities for Section 16 or any other purpose.",
+    "F9": "These securities are owned directly by Yorktown Energy Partners XI, L.P. (\"Yorktown XI\"). The reporting person is a member and a manager of Yorktown XI Associates LLC, the general partner of Yorktown XI Company LP, the general partner of Yorktown XI.",
+    "F1": "Pro rata in-kind distribution from Yorktown Energy Partners IX, L.P. (\"Yorktown IX\"). On April 7, 2026, Yorktown IX received 489,863 shares of Common Stock, par value $0.001 per share, of Riley Exploration Permian, Inc., a Delaware corporation (the \"Issuer\"), in a pro rata in-kind distribution from Riley Exploration Group, LLC, a Delaware limited liability company (\"REG\"), that was exempt from reporting pursuant to Rule 16a-13, as a change in form of beneficial ownership.",
+    "F2": "Pro rata in-kind distribution from Yorktown Energy Partners X, L.P. (\"Yorktown X\"). On April 7, 2026, Yorktown X received 896,274 shares of Common Stock, par value $0.001 per share, of the Issuer in a pro rata in-kind distribution from REG that was exempt from reporting pursuant to Rule 16a-13, as a change in form of beneficial ownership."
+   },
+   "rows": [
+    {"date": "2026-04-13", "order": 0, "code": 10, "shares": 5777, "side": 0, "after": 21538, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.001 per share", "notes": "", "balanceNotes": ""},
+    {"date": "2026-04-14", "order": 1, "code": 10, "shares": 9781, "side": 0, "after": 31319, "nature": 0, "vehicle": null, "title": "Common Stock, par value $0.001 per share", "notes": "", "balanceNotes": ""},
+    {"date": "2026-04-13", "order": 2, "code": 10, "shares": 489863, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F4", "balanceNotes": "F3"},
+    {"date": "2026-04-13", "order": 3, "code": 10, "shares": 7348, "side": 0, "after": 7348, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F5", "balanceNotes": "F3"},
+    {"date": "2026-04-14", "order": 4, "code": 10, "shares": 896274, "side": 1, "after": 0, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F6", "balanceNotes": "F3"},
+    {"date": "2026-04-14", "order": 5, "code": 10, "shares": 81036, "side": 0, "after": 81036, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F7", "balanceNotes": "F3"},
+    {"date": "2026-04-13", "order": 6, "code": 11, "shares": 715219, "side": 0, "after": 715219, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F8", "balanceNotes": "F3"},
+    {"date": "2026-04-13", "order": 7, "code": 11, "shares": 1784113, "side": 0, "after": 1784113, "nature": 1, "vehicle": "See footnote", "title": "Common Stock, par value $0.001 per share", "notes": "F9", "balanceNotes": "F3"}
+   ]}
+ ]},
+ {"company": "LENZ Therapeutics", "shares": 2881862, "lowestShares": 2881862, "filings": [
+  {"accession": "0000950170-25-110163", "filed": "2025-08-19", "owner": "1687880", "balances": [962878, 842162],
+   "owners": [["1687880", "Versant Venture Capital VI, L.P."], ["1777656", "Versant Ventures VII GP-GP, LLC"], ["1750266", "Versant Venture Capital VII, L.P."], ["1839790", "Versant Vantage II GP, L.P."], ["1777654", "Versant Ventures VI GP, L.P."], ["1832235", "Versant Vantage II, L.P."], ["1777652", "Versant Ventures VI GP-GP, LLC"], ["1777655", "Versant Ventures VII GP, L.P."], ["1839789", "Versant Vantage II GP-GP, LLC"]],
+   "notes": {
+    "F2": "These shares are held by Versant Venture Capital VII, L.P. (\"VVC VII\"). Versant Ventures VII GP-GP, LLC (\"VV VII GP\") is the sole general partner of Versant Ventures VII GP, L.P. (\"VV VII\") and VV VII is the sole general partner of VVC VII. Each of VV VII GP and VV VII may be deemed to share voting, investment and dispositive power over the shares held by VVC VII and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F4": "These shares are held by Versant Vantage II, L.P. (\"VV II\"). Versant Vantage II GP-GP, LLC (\"VV II GP-GP\") is the sole general partner of Versant Vantage II GP, L.P. (\"VV II GP\") and VV II GP is the sole general partner of VV II. Each of VV II GP-GP and VV II GP may be deemed to share voting, investment and dispositive power over the shares held by VV II and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F1": "These shares are held by Versant Venture Capital VI, L.P. (\"VVC VI\"). Versant Ventures VI GP-GP, LLC (\"VV VI GP\") is the sole general partner of Versant Ventures VI GP, L.P. (\"VV VI\") and VV VI is the sole general partner of VVC VI. Each of VV VI GP and VV VI may be deemed to share voting, investment and dispositive power over the shares held by VVC VI and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein."
+   },
+   "rows": [
+    {"date": "2025-08-15", "order": 0, "code": 1, "shares": 145051, "side": 1, "after": 1430848, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2025-08-15", "order": 1, "code": 1, "shares": 69949, "side": 1, "after": 977963, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-18", "order": 2, "code": 1, "shares": 30628, "side": 1, "after": 1400220, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F1", "balanceNotes": ""},
+    {"date": "2025-08-18", "order": 3, "code": 1, "shares": 15085, "side": 1, "after": 962878, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-15", "order": 4, "code": 11, "shares": 842162, "side": 0, "after": 842162, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""}
+   ]},
+  {"accession": "0000950170-25-111529", "filed": "2025-08-26", "owner": "1687880", "balances": [952802, 900807, 842162],
+   "owners": [["1777655", "Versant Ventures VII GP, L.P."], ["1777654", "Versant Ventures VI GP, L.P."], ["1777656", "Versant Ventures VII GP-GP, LLC"], ["1687880", "Versant Venture Capital VI, L.P."], ["1750266", "Versant Venture Capital VII, L.P."], ["1777652", "Versant Ventures VI GP-GP, LLC"], ["1832235", "Versant Vantage II, L.P."], ["1839789", "Versant Vantage II GP-GP, LLC"], ["1839790", "Versant Vantage II GP, L.P."]],
+   "notes": {
+    "F2": "These shares are held by Versant Venture Capital VI, L.P. (\"VVC VI\"). Versant Ventures VI GP-GP, LLC (\"VV VI GP\") is the sole general partner of Versant Ventures VI GP, L.P. (\"VV VI\") and VV VI is the sole general partner of VVC VI. Each of VV VI GP and VV VI may be deemed to share voting, investment and dispositive power over the shares held by VVC VI and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F3": "These shares are held by Versant Venture Capital VII, L.P. (\"VVC VII\"). Versant Ventures VII GP-GP, LLC (\"VV VII GP\") is the sole general partner of Versant Ventures VII GP, L.P. (\"VV VII\") and VV VII is the sole general partner of VVC VII. Each of VV VII GP and VV VII may be deemed to share voting, investment and dispositive power over the shares held by VVC VII and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F9": "These shares are held by Versant Vantage II, L.P. (\"VV II\"). Versant Vantage II GP-GP, LLC (\"VV II GP-GP\") is the sole general partner of Versant Vantage II GP, L.P. (\"VV II GP\") and VV II GP is the sole general partner of VV II. Each of VV II GP-GP and VV II GP may be deemed to share voting, investment and dispositive power over the shares held by VV II and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein."
+   },
+   "rows": [
+    {"date": "2025-08-22", "order": 0, "code": 1, "shares": 20493, "side": 1, "after": 1379727, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 1, "code": 1, "shares": 10076, "side": 1, "after": 952802, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 2, "code": 1, "shares": 5668, "side": 1, "after": 1374059, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 3, "code": 1, "shares": 2809, "side": 1, "after": 949993, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-25", "order": 4, "code": 1, "shares": 50270, "side": 1, "after": 1323789, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-25", "order": 5, "code": 1, "shares": 24760, "side": 1, "after": 925233, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-25", "order": 6, "code": 1, "shares": 2149, "side": 1, "after": 1321640, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-25", "order": 7, "code": 1, "shares": 1058, "side": 1, "after": 924175, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-26", "order": 8, "code": 1, "shares": 43978, "side": 1, "after": 1277662, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-26", "order": 9, "code": 1, "shares": 21661, "side": 1, "after": 902514, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-26", "order": 10, "code": 1, "shares": 3465, "side": 1, "after": 1274197, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-26", "order": 11, "code": 1, "shares": 1707, "side": 1, "after": 900807, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-08-22", "order": 12, "code": 11, "shares": 842162, "side": 0, "after": 842162, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F9", "balanceNotes": ""}
+   ]},
+  {"accession": "0001193125-25-211363", "filed": "2025-09-22", "owner": "1687880", "balances": [856157, 842162],
+   "owners": [["1687880", "Versant Venture Capital VI, L.P."], ["1777654", "Versant Ventures VI GP, L.P."], ["1839789", "Versant Vantage II GP-GP, LLC"], ["1777656", "Versant Ventures VII GP-GP, LLC"], ["1832235", "Versant Vantage II, L.P."], ["1750266", "Versant Venture Capital VII, L.P."], ["1777655", "Versant Ventures VII GP, L.P."], ["1777652", "Versant Ventures VI GP-GP, LLC"], ["1839790", "Versant Vantage II GP, L.P."]],
+   "notes": {
+    "F2": "These shares are held by Versant Venture Capital VI, L.P. (\"VVC VI\"). Versant Ventures VI GP-GP, LLC (\"VV VI GP\") is the sole general partner of Versant Ventures VI GP, L.P. (\"VV VI\") and VV VI is the sole general partner of VVC VI. Each of VV VI GP and VV VI may be deemed to share voting, investment and dispositive power over the shares held by VVC VI and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F5": "These shares are held by Versant Vantage II, L.P. (\"VV II\"). Versant Vantage II GP-GP, LLC (\"VV II GP-GP\") is the sole general partner of Versant Vantage II GP, L.P. (\"VV II GP\") and VV II GP is the sole general partner of VV II. Each of VV II GP-GP and VV II GP may be deemed to share voting, investment and dispositive power over the shares held by VV II and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein.",
+    "F3": "These shares are held by Versant Venture Capital VII, L.P. (\"VVC VII\"). Versant Ventures VII GP-GP, LLC (\"VV VII GP\") is the sole general partner of Versant Ventures VII GP, L.P. (\"VV VII\") and VV VII is the sole general partner of VVC VII. Each of VV VII GP and VV VII may be deemed to share voting, investment and dispositive power over the shares held by VVC VII and disclaims beneficial ownership of such shares, except to the extent of their respective pecuniary interests therein."
+   },
+   "rows": [
+    {"date": "2025-09-18", "order": 0, "code": 1, "shares": 49479, "side": 1, "after": 1224718, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 1, "code": 1, "shares": 24370, "side": 1, "after": 876437, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 2, "code": 1, "shares": 40907, "side": 1, "after": 1183811, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 3, "code": 1, "shares": 20148, "side": 1, "after": 856289, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 4, "code": 1, "shares": 268, "side": 1, "after": 1183543, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "F2", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 5, "code": 1, "shares": 132, "side": 1, "after": 856157, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""},
+    {"date": "2025-09-18", "order": 6, "code": 11, "shares": 842162, "side": 0, "after": 842162, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""}
+   ]}
+ ]},
+ {"company": "SiTime", "shares": 408243, "lowestShares": 408243, "filings": [
+  {"accession": "0001339076-26-000024", "filed": "2026-09-10", "owner": "1339076", "balances": [26459, 26459, 9781],
+   "owners": [["1339076", "VASHIST RAJESH"]],
+   "notes": {
+    "F2": "Includes an aggregate of 234,434 shares of common stock issuable pursuant to previously reported restricted stock units and performance-based restricted stock units that have not vested. These unvested units include 76,217 restricted stock units that vest over time, and 158,217 performance-based restricted stock units that vest based on certain absolute and relative price performance of the issuer's common stock over various performance periods.",
+    "F5": "The reportable securities are owned directly by Aldebran Rohini Family Dynasty Trust DTD 09/23/2021, of which the Reporting Person is one of the managers and has voting and investment power over the shares.",
+    "F4": "The reportable securities are owned directly by Aldebran Rajesh Family Dynasty Trust DTD 09/23/2021, of which the Reporting Person is one of the managers and has voting and investment power over the shares.",
+    "F3": "The reportable securities are owned directly by Aldebran Constellation LLC, of which the Reporting Person is one of the managers and has voting and investment power over the shares."
+   },
+   "rows": [
+    {"date": "2026-09-09", "order": 0, "code": 1, "shares": 12000, "side": 1, "after": 345544, "nature": 0, "vehicle": null, "title": "Common Stock", "notes": "", "balanceNotes": "F2"},
+    {"date": "2026-09-09", "order": 1, "code": 7, "shares": 0, "side": 0, "after": 26459, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F4", "balanceNotes": ""},
+    {"date": "2026-09-09", "order": 2, "code": 7, "shares": 0, "side": 0, "after": 26459, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F5", "balanceNotes": ""},
+    {"date": "2026-09-09", "order": 3, "code": 11, "shares": 9781, "side": 0, "after": 9781, "nature": 1, "vehicle": "See Footnote", "title": "Common Stock", "notes": "F3", "balanceNotes": ""}
+   ]}
+ ]}
+]

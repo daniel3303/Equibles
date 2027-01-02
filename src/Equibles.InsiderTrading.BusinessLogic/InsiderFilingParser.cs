@@ -367,19 +367,35 @@ public static class InsiderFilingParser
             .Where(owner => !string.IsNullOrEmpty(owner.Cik))
             .ToList();
 
-    // Only the ownership nature and the balance: a note on a price or a trade date says nothing
-    // about who holds the shares, and would double the stored text.
+    // The notes on the ownership nature and the balance: a note on a price or a trade date says
+    // nothing about who holds the shares, and would double the stored text. One that defines a short
+    // name those use ('held by the "2021 Trust"') is kept beside them, unless they give it the same
+    // meaning: two definitions that disagree leave the name unresolved, so both must be seen.
     internal static Dictionary<string, string> ParseHoldingNotes(XElement root)
     {
         var footnotes = BuildFootnotes(root);
         var table = root.Element("nonDerivativeTable");
-        return (table?.Elements() ?? [])
+        var cited = (table?.Elements() ?? [])
             .SelectMany(row =>
                 ParseOwnershipNatureFootnoteIds(row).Concat(ParseBalanceFootnoteIds(row))
             )
             .Distinct()
             .Where(footnotes.ContainsKey)
             .ToDictionary(id => id, id => footnotes[id]);
+        var defined = InsiderVehicleNames.Definitions(cited.Values);
+        var texts = cited.Values.ToList();
+        foreach (var (id, text) in footnotes.Where(note => !cited.ContainsKey(note.Key)).ToList())
+        {
+            var adds = InsiderVehicleNames
+                .Definitions([text])
+                .Where(other =>
+                    !defined.TryGetValue(other.Key, out var meaning)
+                    || (!string.IsNullOrEmpty(other.Value) && other.Value != meaning)
+                );
+            if (adds.Any(name => texts.Exists(note => InsiderVehicleMoves.Names(note, name.Key))))
+                cited[id] = text;
+        }
+        return cited;
     }
 
     /// <summary>

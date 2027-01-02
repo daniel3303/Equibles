@@ -476,7 +476,7 @@ internal static partial class InsiderHoldingAdvisers
     [GeneratedRegex(
         """(?:(?<=[a-z0-9)\]"”%])(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bInc)(?<!\bCorp)(?<!\bLtd)(?<!\bCo)(?<!\bNo)(?<!\bSt)(?<!\bJr)(?<!\bSr)\.\s+(?=["“(]?[A-Z]))|(?:\.\s+(?=["“(]?(?:The|Mr|Mrs|Ms|Dr|Each|By|As|In|This|These|Such|Accordingly|Consequently|Pursuant|Because|All|Neither|None|No|Voting|Shares|Securities|Represents|Consists|Includes|Reflects|Therefore|Any|Both|It|They|He|She)\b))|;|\|\|"""
     )]
-    private static partial Regex Sentence();
+    internal static partial Regex Sentence();
 
     [GeneratedRegex("""\s*\((?=[^()]*["“”])[^()]*\)""")]
     private static partial Regex QuotedAlias();

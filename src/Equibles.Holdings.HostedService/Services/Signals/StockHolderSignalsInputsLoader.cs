@@ -95,6 +95,7 @@ internal static class StockHolderSignalsInputsLoader
                 .ToDictionary(issuer => issuer.Key, issuer => issuer.Value.Shares),
             UnresolvedInsiders = unresolved,
             UndecidedInsiderOrders = insiders.Values.Sum(count => count.UndecidedOrders),
+            ContestedInsiderBalances = insiders.Values.Sum(count => count.ContestedBalances),
             BeneficialOwnership = beneficialOwnership,
             MeasuresTopScored = measuresTopScored,
         };
