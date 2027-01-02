@@ -186,6 +186,34 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             b.Property(e => e.Form)
                 .HasConversion(v => v.Value, v => StatementTableForms.FromStored(v));
         });
+        builder.Entity<ShareCountScaleDecision>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(row => row.FinancialConcept)
+                .WithMany()
+                .HasForeignKey(row => row.FinancialConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(e => e.Form)
+                .HasConversion(v => v.Value, v => StatementTableForms.FromStored(v));
+            // One standing decision per fact and first day; the ended ones are its history.
+            b.HasIndex(row => new
+                {
+                    row.EquityIssuerId,
+                    row.FinancialConceptId,
+                    row.Unit,
+                    row.PeriodStart,
+                    row.PeriodEnd,
+                    row.AccessionNumber,
+                    row.DimensionsKey,
+                    row.KnownFrom,
+                })
+                .HasDatabaseName("IX_ShareCountScaleDecision_Standing")
+                .IsUnique()
+                .HasFilter("\"EndedAt\" IS NULL");
+        });
         builder
             .Entity<BalanceSheetJudgementState>()
             .HasOne(state => state.Issuer)

@@ -12195,6 +12195,116 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("RestatedRevenueCheck");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ShareCountScaleDecision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DimensionsKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Evidence")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<decimal?>("Factor")
+                        .HasColumnType("numeric");
+
+                    b.Property<int>("Family")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("FiledDate")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("FiledDecimals")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("FiledValue")
+                        .HasColumnType("numeric");
+
+                    b.Property<Guid>("FinancialConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("FiscalPeriod")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("FiscalYear")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Form")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Frame")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("KnownFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("KnownUntil")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<int>("PeriodType")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("ProvenValue")
+                        .HasColumnType("numeric");
+
+                    b.Property<int>("Reason")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Source")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FinancialConceptId");
+
+                    b.HasIndex("EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey", "KnownFrom")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ShareCountScaleDecision_Standing")
+                        .HasFilter("\"EndedAt\" IS NULL");
+
+                    b.ToTable("ShareCountScaleDecision");
+                });
+
             modelBuilder.Entity("Equibles.Media.Data.Models.Image", b =>
                 {
                     b.HasBaseType("Equibles.Media.Data.Models.File");
@@ -13980,6 +14090,25 @@ namespace Equibles.Migrations.Migrations
                         .HasForeignKey("Equibles.Sec.FinancialFacts.Data.Models.RestatedRevenueCheck", "EquityIssuerId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ShareCountScaleDecision", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "FinancialConcept")
+                        .WithMany()
+                        .HasForeignKey("FinancialConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("FinancialConcept");
+
+                    b.Navigation("Issuer");
                 });
 
             modelBuilder.Entity("Equibles.Cftc.Data.Models.CftcContract", b =>
